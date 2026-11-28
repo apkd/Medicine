@@ -15,6 +15,9 @@ public partial class UnionNestedTests
         }
 
         public TypeIDs TypeID;
+        // Casts must check the tag even when a header defines its own predicate.
+        public readonly bool IsChildState() => true;
+
         public int RootCounter;
         public int RootGetOnly => 101;
         public int RootPublicGetPrivateSet { get; private set; }
@@ -187,12 +190,12 @@ public partial class UnionNestedTests
         var childA = CreateChildAState();
         var childB = CreateChildBState();
 
-        Assert.That(plain.Header.IsChildState(), Is.False);
-        Assert.That(childA.Header.Header.IsChildState(), Is.True);
-        Assert.That(childB.Header.Header.IsChildState(), Is.True);
+        Assert.That(RootStateExtensions.IsChildState(in plain.Header), Is.False);
+        Assert.That(RootStateExtensions.IsChildState(in childA.Header.Header), Is.True);
+        Assert.That(RootStateExtensions.IsChildState(in childB.Header.Header), Is.True);
 
         var unknown = new RootState { TypeID = (RootState.TypeIDs)200 };
-        Assert.That(unknown.IsChildState(), Is.False);
+        Assert.That(RootStateExtensions.IsChildState(in unknown), Is.False);
     }
 
     [Test]
@@ -361,6 +364,8 @@ public partial class UnionNestedTests
 
         var childEx = Assert.Throws<InvalidOperationException>(() => child.CanRun(1));
         Assert.That(childEx!.Message, Does.Contain("Unknown ChildState type ID"));
+        var voidEx = Assert.Throws<InvalidOperationException>(() => child.Run(1));
+        Assert.That(voidEx!.Message, Does.Contain(child.TypeID.ToString()));
     }
 
 #if DEBUG
@@ -373,6 +378,7 @@ public partial class UnionNestedTests
         var ex = Assert.Throws<InvalidOperationException>(() => root.AsChildState());
 
         Assert.That(ex!.Message, Does.Contain("Cannot cast RootState to ChildState"));
+        Assert.That(ex.Message, Does.Contain(root.TypeID.ToString()));
     }
 
     [Test]

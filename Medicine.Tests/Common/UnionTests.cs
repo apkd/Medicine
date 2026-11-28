@@ -110,6 +110,20 @@ public partial class UnionTests
         public byte Value => Header.Payload;
     }
 
+    [Union(2)]
+    public partial struct ΙσοσκελέςΤρίγωνο : CompactShape.Interface
+    {
+        public CompactShape Header;
+        public byte Value => Header.Payload;
+    }
+
+    [Test]
+    public void TagFormattingPreservesLongUtf8Names()
+    {
+        var tag = ΙσοσκελέςΤρίγωνο.TypeID;
+        Assert.That(tag.ToFixedString().ToString(), Is.EqualTo(nameof(ΙσοσκελέςΤρίγωνο)));
+    }
+
     [Test]
     public void GeneratedTypesAndMembersExist()
     {
@@ -165,14 +179,17 @@ public partial class UnionTests
     }
 
 #if DEBUG
-    [Test]
-    public void AsDerivedAccessors_ThrowUnexpectedTypeExceptionOnMismatch()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AsDerivedAccessors_ThrowUnexpectedTypeExceptionOnMismatch(bool fromWrapper)
     {
         var ex = Assert.Throws<InvalidOperationException>(() =>
         {
             var square = new Square { Header = { TypeID = Shape.TypeIDs.Square } };
-            ref var shape = ref square.Header;
-            ref var _ = ref shape.AsTriangle();
+            if (fromWrapper)
+                square.Wrap().AsTriangle();
+            else
+                square.Header.AsTriangle();
         });
 
         Assert.That(ex!.Message, Does.Contain("expected Triangle"));
@@ -194,21 +211,15 @@ public partial class UnionTests
     }
 
     [Test]
-    public void UnknownTypeId_OutParameterDefaultInit()
+    public void UnknownTypeId_ThrowsOnDispatchWithOutParameter()
     {
         var shape = new Shape
         {
             TypeID = (Shape.TypeIDs)200,
         };
 
-        Assert.Throws<InvalidOperationException>(() =>
-        {
-            // ReSharper disable once RedundantAssignment
-            // ReSharper disable once InlineOutVariableDeclaration
-            int perimeter = -1;
-            shape.TryGetScaledPerimeter(2, out perimeter);
-            Assert.That(perimeter, Is.EqualTo(0));
-        });
+        var ex = Assert.Throws<InvalidOperationException>(() => shape.TryGetScaledPerimeter(2, out _));
+        Assert.That(ex!.Message, Does.Contain(shape.TypeID.ToString()));
     }
 
     [Test]

@@ -19,6 +19,9 @@ static class UnionSourceGeneratorTest
     public static readonly DiagnosticTest SignatureAwareDispatchCase =
         new("Union generator only uses direct dispatch for exact method and property signatures", RunSignatureAwareDispatch);
 
+    public static readonly DiagnosticTest ReleaseGuardCase =
+        new("Union casts without DEBUG skip the tag check while dispatch still rejects unknown tags", RunReleaseGuards);
+
     public static readonly DiagnosticTest NonNullableReferenceConstructorInitializerCase =
         new("Union generator suppresses nullable warnings for generated constructor defaults", RunNonNullableReferenceConstructorInitializer);
 
@@ -63,11 +66,77 @@ public partial struct ContractUnionA : ContractUnion.Interface
             generator: new UnionStructSourceGenerator()
         );
 
+    static void RunReleaseGuards()
+    {
+        var options = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview)
+            .WithPreprocessorSymbols("ENABLE_UNITY_COLLECTIONS_CHECKS", "UNITY_DOTS_DEBUG");
+        var compilation = RoslynHarness.CreateCompilation(options, Stubs.Core, """
+            using System;
+            using Medicine;
+
+            [UnionHeader]
+            public partial struct Header
+            {
+                public TypeIDs TypeID;
+                public bool ThrowUnknownTypeManaged() => false;
+                public int Value() => 0;
+                public void Value(int value) { }
+
+                public interface Interface
+                {
+                    bool Read(out int Header, out int ThrowUnknownTypeManaged);
+                    bool ThrowUnknownTypeManaged();
+                    int Value { get; set; }
+                }
+            }
+
+            [Union(1)]
+            public partial struct Variant : Header.Interface
+            {
+                public Header Header;
+                public bool Read(out int first, out int second) { first = second = 0; return true; }
+                public bool ThrowUnknownTypeManaged() => true;
+                public int Value { get; set; }
+            }
+
+            public static class Consumer
+            {
+                public static bool Run()
+                {
+                    var storage = default(Header.Wrapper);
+                    storage.AsVariant().Header.TypeID = Variant.TypeID;
+                    if (!storage.ThrowUnknownTypeManaged())
+                        throw new Exception("Expected dispatch to reach the variant member.");
+                    storage.Header.TypeID = default;
+                    return Rejects(() => storage.Read(out _, out _))
+                        && Rejects(() => _ = storage.Value)
+                        && Rejects(() => storage.Value = 1);
+                }
+
+                static bool Rejects(Action dispatch)
+                {
+                    try { dispatch(); }
+                    catch (InvalidOperationException) { return true; }
+                    return false;
+                }
+            }
+            """);
+        var driver = CSharpGeneratorDriver.Create([new UnionStructSourceGenerator().AsSourceGenerator()], parseOptions: options);
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out var generated, out _);
+        using var assembly = new MemoryStream();
+        var result = generated.Emit(assembly);
+        if (!result.Success)
+            throw new InvalidOperationException(RoslynHarness.FormatDiagnostics(result.Diagnostics.ToArray()));
+
+        var run = System.Reflection.Assembly.Load(assembly.ToArray()).GetType("Consumer")!
+            .GetMethod("Run")!.CreateDelegate<Func<bool>>();
+        if (!run())
+            throw new InvalidOperationException("An unknown tag returned from union dispatch without DEBUG.");
+    }
+
     static void RunNoDerivedHeader()
     {
-        var compilation = RoslynHarness.CreateCompilation(
-            Stubs.Core,
-            """
+        const string source = """
 using Medicine;
 
 [UnionHeader]
@@ -80,36 +149,24 @@ public partial struct ContractUnion
 
     public TypeIDs TypeID;
 }
-"""
-        );
 
-        var run = RoslynHarness.RunGenerators(
-            compilation,
-            [new UnionStructSourceGenerator()],
-            []
-        );
+public static class Consumer
+{
+    public static Unity.Collections.FixedString32Bytes Format(ContractUnion.TypeIDs tag) => tag.ToFixedString();
+}
+""";
 
-        RoslynHarness.AssertDoesNotContainDiagnostic(
-            diagnostics: run.GeneratorDiagnostics,
-            id: "MED911",
-            because: "the no-derived union-header path should not throw in the generator"
-        );
-
-        if (run.GeneratedSourceCount == 0)
-            throw new InvalidOperationException("Expected generator to emit source for [UnionHeader] without derived [Union] structs.");
-
-        var typeIdResolutionErrors = run.CompilationDiagnostics
-            .Where(x => x.Severity == DiagnosticSeverity.Error)
-            .Where(x => x.Id is "CS0246" && x.GetMessage().Contains("TypeIDs"))
-            .ToArray();
-
-        if (typeIdResolutionErrors.Length == 0)
-            return;
-
-        throw new InvalidOperationException(
-            "Expected [UnionHeader] without derived [Union] structs to resolve generated TypeIDs." + Environment.NewLine +
-            $"Actual diagnostics:{Environment.NewLine}{RoslynHarness.FormatDiagnostics(typeIdResolutionErrors)}"
-        );
+        foreach (string typeName in new[] { "FixedString32", "FixedString32Bytes" })
+        {
+            var compilation = RoslynHarness.CreateCompilation(
+                Stubs.Core.Replace("FixedString32Bytes", typeName), source.Replace("FixedString32Bytes", typeName));
+            var run = RoslynHarness.RunGenerators(compilation, [new UnionStructSourceGenerator()]);
+            var errors = run.GeneratorDiagnostics.Concat(run.CompilationDiagnostics)
+                .Where(x => x.Severity == DiagnosticSeverity.Error)
+                .ToArray();
+            if (errors.Length != 0)
+                throw new InvalidOperationException($"Empty union with {typeName}:{Environment.NewLine}{RoslynHarness.FormatDiagnostics(errors)}");
+        }
     }
 
     static void RunHeaderFieldForwarding()

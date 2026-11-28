@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -57,10 +58,17 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
     }
 
     readonly record struct DerivedFacts(
-        string[] ImplementedInterfaceFQNs,
-        string[] HeaderChainFQNs,
+        EquatableArray<string> ImplementedInterfaceFQNs,
+        EquatableArray<string> HeaderChainFQNs,
         string DirectHeaderFQN
-    );
+    )
+    {
+        public bool BelongsTo(string interfaceFQN, string headerFQN)
+            => ImplementedInterfaceFQNs.AsSpan().IndexOf(interfaceFQN) >= 0
+               && HeaderChainFQNs.AsSpan().IndexOf(headerFQN) >= 0;
+    }
+
+    readonly record struct TagFormatter(string Access, string Signature);
 
     record struct Derived : ISourceGeneratorPassData
     {
@@ -72,7 +80,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         public string DerivedName { get; init; }
         public EquatableArray<string> Declaration { get; init; }
         public byte? ForcedId { get; init; }
-        public Defer<DerivedFacts>? DerivedFactsDeferred { get; init; }
+        public DerivedFacts Facts { get; init; }
 
         public Defer<int>? EstimatedSizeInBytesDeferred { get; init; }
         public Defer<DerivedDeferredInput>? DeferredInputBuilderDeferred { get; init; }
@@ -89,15 +97,17 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         public bool ShouldEmitDocs { get; init; }
 
         public LanguageVersion LangVersion { get; init; }
+        public bool HasFixedStringBytes { get; init; }
+        public TagFormatter? Formatter { get; init; }
         public EquatableArray<string> BaseDeclaration { get; init; }
         public string BaseTypeName { get; init; }
         public string BaseTypeFQN { get; init; }
         public string InterfaceFQN { get; init; }
         public string TypeIDEnumFQN { get; init; }
         public string TypeIDFieldName { get; init; }
+        public string FormatterType { get; init; }
         public string RootTypeFQN { get; init; }
         public string RootInterfaceFQN { get; init; }
-        public string RootTypeIDEnumFQN { get; init; }
         public bool IsRootTypeIDOwner { get; init; }
         public bool HasParentHeader { get; init; }
         public string ParentTypeName { get; init; }
@@ -108,7 +118,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
         public Defer<InterfaceMemberInput[]>? InterfaceMembersBuilderDeferred { get; init; }
         public Defer<HeaderFieldInput[]>? HeaderFieldsBuilderDeferred { get; init; }
-        public Defer<DerivedInput[]>? DerivedStructsBuilderDeferred { get; init; }
+        public EquatableArray<DerivedInput> DerivedStructs { get; init; }
         public Defer<int>? EstimatedBaseSizeInBytesBuilderDeferred { get; init; }
 
         // ReSharper disable once UnusedAutoPropertyAccessor.Local
@@ -117,50 +127,37 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var languageVersion = context.CompilationProvider
-            .Select((c, _) => c is CSharpCompilation comp
-                ? comp.LanguageVersion
-                : LanguageVersion.LatestMajor
-            );
+        var compilationOptions = context.CompilationProvider.Select((c, _) => (
+            LangVersion: c is CSharpCompilation comp ? comp.LanguageVersion : LanguageVersion.LatestMajor,
+            HasFixedStringBytes: c.GetTypeByMetadataName("Unity.Collections.FixedString32Bytes") is not null
+        ));
 
         var baseStructs = context.SyntaxProvider
             .ForAttributeWithMetadataNameEx(
                 fullyQualifiedMetadataName: UnionHeaderStructAttributeMetadataName,
                 predicate: (node, _) => node is StructDeclarationSyntax,
-                transform: TransformForCache
-            )
-            .SelectEx((x, ct) => TransformBase(x.Context.Value, ct)
+                transform: TransformBase
             );
 
         var candidateStructs = context.SyntaxProvider
             .ForAttributeWithMetadataNameEx(
                 fullyQualifiedMetadataName: UnionStructAttributeMetadataName,
                 predicate: (node, _) => node is StructDeclarationSyntax { BaseList.Types.Count: > 0 },
-                transform: TransformForCache
+                transform: TransformDerivedCandidate
             )
-            .SelectEx((x, ct) => TransformDerivedCandidate(x.Context.Value, ct))
             .Collect();
 
         context.RegisterSourceOutputEx(
             source: baseStructs
                 .Combine(candidateStructs)
                 .SelectEx(CombineBaseAndDerived)
-                .Combine(languageVersion)
-                .Select((x, ct) => x.Left with { LangVersion = x.Right })
+                .Combine(compilationOptions)
+                .Select((x, _) => x.Left with { LangVersion = x.Right.LangVersion, HasFixedStringBytes = x.Right.HasFixedStringBytes })
                 .CombineWithGeneratorEnvironment(context)
                 .Select((x, ct) => x.Values with { ShouldEmitDocs = x.Environment.ShouldEmitDocs }),
             action: GenerateSource
         );
     }
-
-    static ContextWithCacheGeneratorInput TransformForCache(GeneratorAttributeSyntaxContext context, CancellationToken ct)
-        => new()
-        {
-            Context = context,
-            SourceGeneratorOutputFilename = GetOutputFilename(context),
-            SourceGeneratorLocation = context.TargetNode.GetLocation(),
-            Checksum64ForCache = context.TargetNode.GetNodeChecksum(ct),
-        };
 
     static string? GetOutputFilename(GeneratorAttributeSyntaxContext context)
     {
@@ -260,9 +257,10 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                 ? typeIDEnumSymbol?.FQN ?? $"{baseTypeFQN}.TypeIDs"
                 : rootTypeIDEnumSymbol?.FQN ?? $"{rootHeaderFQN}.TypeIDs",
             TypeIDFieldName = typeIDField?.Name ?? "TypeID",
+            FormatterType = GetFormatterType(rootHeader.ContainingAssembly),
+            Formatter = isRootTypeIdOwner ? GetTagFormatter(baseSymbol) : null,
             RootTypeFQN = rootHeaderFQN,
             RootInterfaceFQN = rootInterfaceFQN,
-            RootTypeIDEnumFQN = rootTypeIDEnumSymbol?.FQN ?? $"{rootHeaderFQN}.TypeIDs",
             IsRootTypeIDOwner = isRootTypeIdOwner,
             HasParentHeader = hasNestedParent,
             ParentTypeName = hasNestedParent ? parentHeader!.Name : "",
@@ -284,6 +282,60 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
             return false;
         }
+    }
+
+    // Keep overloads from different assemblies distinct without putting user type names in the generated identifier.
+    static string GetFormatterType(IAssemblySymbol assembly)
+        => $"{m}UnionTagFormatter_{BitConverter.ToString(Encoding.UTF8.GetBytes(assembly.Name)).Replace("-", "")}";
+
+    static TagFormatter? GetTagFormatter(INamedTypeSymbol header)
+    {
+        bool isPublic = true;
+        for (var scope = header; scope is not null; scope = scope.ContainingType)
+        {
+            if (!scope.IsAccessible)
+                return null;
+            isPublic &= scope.DeclaredAccessibility == Public;
+        }
+
+        string access = isPublic ? "public" : "internal";
+        if (!header.IsGenericType)
+            return new(access, $"ToFixedString(this {header.FQN}.TypeIDs id)");
+
+        var names = new Dictionary<ISymbol, string>(SymbolEqualityComparer.Default);
+        var signature = new StringBuilder("ToFixedString<");
+        var constraints = new StringBuilder();
+        var qualified = SymbolDisplayFormat.FullyQualifiedFormat;
+        var constrained = qualified.AddGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeConstraints)
+            .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+        CollectScope(header);
+        signature.Append(">(this ").Append(Render(header.ToDisplayParts(qualified))).Append(".TypeIDs id)").Append(constraints);
+        return new(access, signature.ToString());
+
+        void CollectScope(INamedTypeSymbol scope)
+        {
+            if (scope.ContainingType is { } outer)
+                CollectScope(outer);
+            if (scope.TypeParameters.IsEmpty)
+                return;
+
+            foreach (var parameter in scope.TypeParameters)
+            {
+                if (names.Count != 0)
+                    signature.Append(", ");
+                string name = $"T{names.Count}";
+                names.Add(parameter, name);
+                signature.Append(name);
+            }
+
+            string clauses = Render(scope.ToDisplayParts(constrained)
+                .SkipWhile(p => p.Kind != SymbolDisplayPartKind.Keyword || p.ToString() != "where"));
+            if (clauses.Length > 0)
+                constraints.Append(' ').Append(clauses);
+        }
+
+        string Render(IEnumerable<SymbolDisplayPart> parts)
+            => string.Concat(parts.Select(p => p.Symbol is ITypeParameterSymbol t ? names[t] : p.ToString()));
     }
 
     static InterfaceMemberInput[] BuildInterfaceMembers(INamedTypeSymbol interfaceSymbol)
@@ -428,10 +480,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
     static Derived TransformDerivedCandidate(GeneratorAttributeSyntaxContext context, CancellationToken ct)
     {
-        if (context.TargetNode is not StructDeclarationSyntax structDecl)
-            return default;
-
-        if (context.SemanticModel.GetDeclaredSymbol(structDecl, ct) is not { } symbol)
+        if (context.TargetNode is not StructDeclarationSyntax structDecl || context.TargetSymbol is not INamedTypeSymbol symbol)
             return default;
 
         byte? forcedId = context.Attributes
@@ -446,11 +495,12 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
         return new()
         {
+            SourceGeneratorOutputFilename = GetOutputFilename(context),
             DerivedFQN = symbol.FQN,
             DerivedName = symbol.Name,
             Declaration = Utility.DeconstructTypeDeclaration(structDecl),
             ForcedId = forcedId,
-            DerivedFactsDeferred = new(() => BuildDerivedFacts(symbol)),
+            Facts = BuildDerivedFacts(symbol),
             EstimatedSizeInBytesDeferred = new(() => StructSizeEstimator.EstimateTypeSizeInBytes(symbol)),
             DeferredInputBuilderDeferred = new(() => BuildDerivedDeferredInput(symbol)),
             DerivedTextCheckSumForCache = fileChecksum,
@@ -641,9 +691,9 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
         return result with
         {
-            DerivedStructsBuilderDeferred = new(()
-                => BuildDerivedStructs(candidates, result.InterfaceFQN, result.RootInterfaceFQN, result.BaseTypeFQN, result.RootTypeFQN)
-            ),
+            DerivedStructs = firstError is null
+                ? BuildDerivedStructs(candidates, result.InterfaceFQN, result.RootInterfaceFQN, result.BaseTypeFQN, result.RootTypeFQN)
+                : [],
             SourceGeneratorError = firstError?.error,
             SourceGeneratorLocation = firstError?.location,
         };
@@ -664,14 +714,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         for (int i = 0; i < candidates.Length; i++)
         {
             var candidate = candidates[i];
-            var facts = candidate.DerivedFactsDeferred?.Value;
-            if (facts is not { } candidateFacts)
-                continue;
-
-            if (!Contains(candidateFacts.ImplementedInterfaceFQNs, rootInterfaceFQN))
-                continue;
-
-            if (!Contains(candidateFacts.HeaderChainFQNs, rootHeaderFQN))
+            if (!candidate.Facts.BelongsTo(rootInterfaceFQN, rootHeaderFQN))
                 continue;
 
             if (candidate.ForcedId is { } forcedId)
@@ -716,14 +759,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         foreach (var assigned in assignedRootCandidates)
         {
             var candidate = candidates[assigned.CandidateIndex];
-            var facts = candidate.DerivedFactsDeferred?.Value;
-            if (facts is not { } candidateFacts)
-                continue;
-
-            if (!Contains(candidateFacts.ImplementedInterfaceFQNs, interfaceFQN))
-                continue;
-
-            if (!Contains(candidateFacts.HeaderChainFQNs, headerFQN))
+            if (!candidate.Facts.BelongsTo(interfaceFQN, headerFQN))
                 continue;
 
             var deferredInput = candidate.DeferredInputBuilderDeferred?.Value ?? default;
@@ -736,7 +772,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                     Declaration = candidate.Declaration,
                     AssignedId = assigned.AssignedId,
                     EstimatedSizeInBytes = candidate.EstimatedSizeInBytesDeferred?.Value ?? -1,
-                    HasDirectHeader = candidateFacts.DirectHeaderFQN.Equals(headerFQN, Ordinal),
+                    HasDirectHeader = candidate.Facts.DirectHeaderFQN.Equals(headerFQN, Ordinal),
                     PublicMethodSignatures = deferredInput.PublicMethodSignatures,
                     PublicGettableProperties = deferredInput.PublicGettableProperties,
                     PublicSettableProperties = deferredInput.PublicSettableProperties,
@@ -761,15 +797,6 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         );
 
         return result;
-
-        static bool Contains(string[] values, string value)
-        {
-            foreach (var x in values)
-                if (x.Equals(value, Ordinal))
-                    return true;
-
-            return false;
-        }
     }
 
     static byte GetNextAvailableId(HashSet<byte> usedIds, ref byte nextId)
@@ -842,7 +869,8 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
     {
         src.ShouldEmitDocs = input.ShouldEmitDocs;
 
-        var derivedStructs = input.DerivedStructsBuilderDeferred?.Value ?? [];
+        string extensionsName = $"{input.BaseTypeName}Extensions";
+        var derivedStructs = input.DerivedStructs.AsArray();
         var interfaceMembers = input.InterfaceMembersBuilderDeferred?.Value ?? [];
         var headerFields = input.HeaderFieldsBuilderDeferred?.Value ?? [];
         int wrapperSizeInBytes = input.EstimatedBaseSizeInBytesBuilderDeferred?.Value ?? -1;
@@ -859,8 +887,9 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         bool emitWrapper = !input.IsGenericType && wrapperUlongCount > 0;
 
         src.Line.Write(Alias.UsingInline);
+        if (input.Formatter.HasValue)
+            src.Line.Write("using global::Unity.Collections;");
         src.Line.Write($"using {m}UnsafeUtility = global::Unity.Collections.LowLevel.Unsafe.UnsafeUtility;");
-        src.Line.Write($"using {m}BurstDiscard = global::Unity.Burst.BurstDiscardAttribute;");
         src.Line.Write($"using {m}IgnoreWarning = global::Unity.Burst.CompilerServices.IgnoreWarningAttribute;");
         src.Linebreak();
 
@@ -1138,13 +1167,13 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                             .Select(x => $"{x.refKind.AsRefString()}{GetParameterName(x.call)}");
 
                         string callParameters = callParametersEnumerable.Join(", ");
-                        string callParametersWithInvoke = $"({callParameters})";
 
                         if (!member.IsProperty)
                         {
+                            string arguments = callParameters.Length > 0 ? $", {callParameters}" : "";
                             src.Line.Write($"public {member.ReturnTypeFQN} {member.Name}({parameters})");
                             using (src.Indent)
-                                src.Line.Write($"=> Header.{member.Name}{callParametersWithInvoke}");
+                                src.Line.Write($"=> global::{extensionsName}.{member.Name}(ref this.Header{arguments})");
 
                             src.Write(';').Linebreak();
                             src.Linebreak();
@@ -1155,10 +1184,10 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                         using (src.Braces)
                         {
                             if (member.CanGet)
-                                src.Line.Write($"get => Header.{member.Name}();");
+                                src.Line.Write($"get => global::{extensionsName}.{member.Name}(ref this.Header);");
 
                             if (member.CanSet)
-                                src.Line.Write($"set => Header.{member.Name}(value);");
+                                src.Line.Write($"set => global::{extensionsName}.{member.Name}(ref this.Header, value);");
                         }
 
                         src.Linebreak();
@@ -1177,13 +1206,55 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
             src.Linebreak();
         }
 
+        if (input.Formatter is { } formatter)
+        {
+            string visibility = formatter.Access == "public" ? "public " : "";
+            src.Line.Write($"{visibility}static partial class {input.FormatterType}");
+            using (src.Braces)
+            {
+                int maxNameBytes = 0;
+                foreach (var derived in derivedStructs)
+                    maxNameBytes = Math.Max(maxNameBytes, Encoding.UTF8.GetByteCount(derived.Name));
+
+                // FixedString storage includes a two-byte length and a trailing zero.
+                int size = (maxNameBytes + sizeof(ushort) + 1) switch
+                {
+                    <= 32 => 32,
+                    <= 64 => 64,
+                    <= 128 => 128,
+                    <= 512 => 512,
+                    _ => 4096,
+                };
+                string fixedString = $"global::Unity.Collections.FixedString{size}{(input.HasFixedStringBytes ? "Bytes" : "")}";
+                src.Doc?.Write("/// <summary>Returns the tag name, or its numeric value for an unnamed tag. Usable in Burst.</summary>");
+                src.Line.Write($"{formatter.Access} static {fixedString} {formatter.Signature}");
+                using (src.Braces)
+                {
+                    src.Line.Write("switch ((byte)id)");
+                    using (src.Braces)
+                    {
+                        src.Line.Write("case 0: return \"Unset\";");
+                        foreach (var derived in derivedStructs)
+                            src.Line.Write($"case {derived.AssignedId}: return \"{derived.Name}\";");
+                    }
+
+                    src.Line.Write($"{fixedString} number = default;");
+                    src.Line.Write("number.Append((int)id);");
+                    src.Line.Write("return number;");
+                }
+            }
+
+            src.Linebreak();
+        }
+
         // 3. extensions class
-        bool emitWithAssignHelper = false;
+        const string allowBurstPlayerAbort = $"[{m}IgnoreWarning(1370)]";
+        string formatTypeId = $"global::{input.FormatterType}.ToFixedString";
         string @public = input.IsPublic ? "public " : "";
         src.Doc?.Write($"/// <summary>");
         src.Doc?.Write($"/// Generated extension helpers for <see cref=\"{input.BaseTypeFQN}\"/> union dispatch and casts.");
         src.Doc?.Write($"/// </summary>");
-        src.Line.Write($"{@public}static partial class {input.BaseTypeName}Extensions");
+        src.Line.Write($"{@public}static partial class {extensionsName}");
         using (src.Braces)
         {
             // polymorphic methods/properties
@@ -1235,100 +1306,32 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                     src.Doc?.Write($"/// <summary>");
                     src.Doc?.Write($"/// Dispatches to <c>{member.Name}</c> for the current union type.");
                     src.Doc?.Write($"/// </summary>");
+                    src.Line.Write(allowBurstPlayerAbort);
                     src.Line.Write($"public static unsafe {member.ReturnTypeFQN} {member.Name}(this ref {input.BaseTypeFQN} self{methodParameters})");
-                    if (member.ReturnTypeFQN is "void")
+                    using (src.Braces)
                     {
+                        src.Line.Write($"switch (self.{input.TypeIDFieldName})");
                         using (src.Braces)
                         {
-                            src.Line.Write($"switch (self.{input.TypeIDFieldName})");
-                            using (src.Braces)
+                            foreach (var derived in derivedStructs)
                             {
-                                foreach (var derived in derivedStructs)
+                                string receiver = $"{m}UnsafeUtility.As<{input.BaseTypeFQN}, {derived.FQN}>(ref self)";
+                                string call;
+                                if (CanUseDirectGetterFastPath(in derived, in member))
+                                    call = $"{receiver}.{member.Name}{callParametersWithInvoke}";
+                                else
                                 {
-                                    src.Line.Write($"case {input.TypeIDEnumFQN}.{derived.Name}:");
-                                    using (src.Indent)
-                                    {
-                                        string comma = member is { IsProperty: false, Parameters.Length: > 0 }
-                                            ? ", "
-                                            : "";
-
-                                        if (CanUseDirectGetterFastPath(in derived, in member))
-                                        {
-                                            src.Line.Write($"{m}UnsafeUtility.As<{input.BaseTypeFQN}, {derived.FQN}>(ref self).{member.Name}{callParametersWithInvoke}; return;");
-                                        }
-                                        else
-                                        {
-                                            src.Line.Write($"{genericInvokeName}(ref {m}UnsafeUtility.As<{input.BaseTypeFQN}, {derived.FQN}>(ref self){comma}{callParameters}); return;");
-                                            emitGenericInvokeHelper = true;
-                                        }
-                                    }
+                                    string arguments = callParameters.Length > 0 ? $", {callParameters}" : "";
+                                    call = $"global::{extensionsName}.{genericInvokeName}(ref {receiver}{arguments})";
+                                    emitGenericInvokeHelper = true;
                                 }
 
-                                src.Line.Write("default:");
+                                src.Line.Write($"case {input.TypeIDEnumFQN}.{derived.Name}:");
                                 using (src.Indent)
-                                {
-                                    var outParameters = member.Parameters
-                                        .AsArray()
-                                        .Zip(member.ParameterRefKinds.AsArray(), (call, refKind) => (call: GetParameterName(call), refKind))
-                                        .Where(x => x.refKind is (byte)RefKind.Out)
-                                        .ToArray();
-
-                                    foreach (var (call, _) in outParameters)
-                                        src.Line.Write($"{call} = default!;");
-
-                                    if (outParameters.Length > 0)
-                                        emitWithAssignHelper = true;
-
-                                    src.Line.Write($"ThrowUnknownTypeException(self.{input.TypeIDFieldName}); return;");
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        using (src.Indent)
-                        {
-                            src.Line.Write($"=> self.{input.TypeIDFieldName} switch");
-                            using (src.Braces)
-                            {
-                                foreach (var derived in derivedStructs)
-                                {
-                                    src.Line.Write($"{input.TypeIDEnumFQN}.{derived.Name}");
-                                    using (src.Indent)
-                                    {
-                                        string comma = member is { IsProperty: false, Parameters.Length: > 0 }
-                                            ? ", "
-                                            : "";
-
-                                        if (CanUseDirectGetterFastPath(in derived, in member))
-                                        {
-                                            src.Line.Write($"=> {m}UnsafeUtility.As<{input.BaseTypeFQN}, {derived.FQN}>(ref self).{member.Name}{callParametersWithInvoke},");
-                                        }
-                                        else
-                                        {
-                                            src.Line.Write($"=> {genericInvokeName}(ref {m}UnsafeUtility.As<{input.BaseTypeFQN}, {derived.FQN}>(ref self){comma}{callParameters}),");
-                                            emitGenericInvokeHelper = true;
-                                        }
-                                    }
-                                }
-
-                                var outParameters = member.Parameters
-                                    .AsArray()
-                                    .Zip(member.ParameterRefKinds.AsArray(), (call, refKind) => (call: GetParameterName(call), refKind))
-                                    .Where(x => x.refKind is (byte)RefKind.Out)
-                                    .ToArray();
-
-                                if (outParameters.Length > 0)
-                                    emitWithAssignHelper = true;
-
-                                string outInit = outParameters
-                                    .Select(x => $".WithAssign(out {x.call})")
-                                    .Join(", ");
-
-                                src.Line.Write($"_ => *({member.ReturnTypeFQN}*)ThrowUnknownTypeException(self.{input.TypeIDFieldName}){outInit},");
+                                    src.Line.Write(member.ReturnTypeFQN is "void" ? $"{call}; return;" : $"return {call};");
                             }
 
-                            src.Write(';');
+                            WriteUnknownTypeCase();
                         }
                     }
 
@@ -1351,6 +1354,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                 src.Doc?.Write($"/// <summary>");
                 src.Doc?.Write($"/// Dispatches assignment to <c>{member.Name}</c> for the actual union type.");
                 src.Doc?.Write($"/// </summary>");
+                src.Line.Write(allowBurstPlayerAbort);
                 src.Line.Write($"public static unsafe void {member.Name}(this ref {input.BaseTypeFQN} self, {member.ReturnTypeFQN} value)");
                 using (src.Braces)
                 {
@@ -1365,13 +1369,11 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                                 if (CanUseDirectSetterFastPath(in derived, in member))
                                     src.Line.Write($"{m}UnsafeUtility.As<{input.BaseTypeFQN}, {derived.FQN}>(ref self).{member.Name} = value; return;");
                                 else
-                                    src.Line.Write($"{setterGenericInvokeName}(ref {m}UnsafeUtility.As<{input.BaseTypeFQN}, {derived.FQN}>(ref self), value); return;");
+                                    src.Line.Write($"global::{extensionsName}.{setterGenericInvokeName}(ref {m}UnsafeUtility.As<{input.BaseTypeFQN}, {derived.FQN}>(ref self), value); return;");
                             }
                         }
 
-                        src.Line.Write("default:");
-                        using (src.Indent)
-                            src.Line.Write($"ThrowUnknownTypeException(self.{input.TypeIDFieldName}); return;");
+                        WriteUnknownTypeCase();
                     }
                 }
 
@@ -1442,18 +1444,10 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                 src.Doc?.Write($"/// <summary>");
                 src.Doc?.Write($"/// Reinterprets the union header as <see cref=\"{derived.FQN}\"/>.");
                 src.Doc?.Write($"/// </summary>");
-                src.Line.Write($"[{m}IgnoreWarning(1371)]");
                 src.Line.Write($"public static unsafe ref {derived.FQN} As{derived.Name}(this ref {input.BaseTypeFQN} self)");
-                using (src.Braces)
-                {
-                    src.Write("\n#if DEBUG");
-                    src.Line.Write($"if (self.{input.TypeIDFieldName} is not {input.TypeIDEnumFQN}.{derived.Name})");
-                    using (src.Indent)
-                        src.Line.Write($"ThrowUnexpectedTypeException(\"{derived.Name}\", self.TypeName);");
-
-                    src.Write("\n#endif");
-                    src.Line.Write($"return ref {m}UnsafeUtility.As<{input.BaseTypeFQN}, {derived.FQN}>(ref self);");
-                }
+                WriteCheckedCast(input.BaseTypeFQN, derived.FQN,
+                    $"self.{input.TypeIDFieldName} is not {input.TypeIDEnumFQN}.{derived.Name}",
+                    $"Invalid struct type ID: expected {derived.Name}, got ");
 
                 src.Linebreak();
 
@@ -1463,59 +1457,18 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                 src.Doc?.Write($"/// <summary>");
                 src.Doc?.Write($"/// Reinterprets the wrapper as <see cref=\"{derived.FQN}\"/>.");
                 src.Doc?.Write($"/// </summary>");
-                src.Line.Write($"[{m}IgnoreWarning(1371)]");
                 src.Line.Write($"public static unsafe ref {derived.FQN} As{derived.Name}(this ref {input.BaseTypeFQN}.Wrapper self)");
-                using (src.Braces)
-                {
-                    src.Write("\n#if DEBUG");
-                    src.Line.Write($"if (self.Header.{input.TypeIDFieldName} is not {input.TypeIDEnumFQN}.{derived.Name})");
-                    using (src.Indent)
-                        src.Line.Write($"ThrowUnexpectedTypeException(\"{derived.Name}\", self.Header.TypeName);");
-
-                    src.Write("\n#endif");
-                    src.Line.Write($"return ref {m}UnsafeUtility.As<{input.BaseTypeFQN}.Wrapper, {derived.FQN}>(ref self);");
-                }
+                using (src.Indent)
+                    src.Line.Write($"=> ref As{derived.Name}(ref self.Header);");
 
                 src.Linebreak();
             }
-
-            // throw helpers
-            src.Line.Write(Alias.NoInline);
-            src.Line.Write($"static unsafe nint ThrowUnknownTypeException({input.TypeIDEnumFQN} typeId)");
-            using (src.Braces)
-            {
-                src.Line.Write($"[{m}BurstDiscard]");
-                src.Line.Write($"void Throw() => throw new global::System.InvalidOperationException($\"Unknown {input.BaseTypeName} type ID: {{typeId}}\");");
-                src.Linebreak();
-                src.Line.Write("Throw();");
-                src.Line.Write("return 0;");
-            }
-
-            if (emitWithAssignHelper)
-            {
-                src.Line.Write(Alias.Inline);
-                src.Line.Write($"static unsafe nint WithAssign<T>(this nint ptr, out T? value)");
-                using (src.Braces)
-                {
-                    src.Line.Write("value = default!;");
-                    src.Line.Write("return ptr;");
-                }
-            }
-
-            src.Linebreak();
-
-            src.Line.Write($"[{m}BurstDiscard]");
-            src.Line.Write(Alias.NoInline);
-            src.Line.Write("static void ThrowUnexpectedTypeException(string expected, string got)");
-            using (src.Indent)
-                src.Line.Write("=> throw new global::System.InvalidOperationException($\"Invalid struct type ID: expected {expected}, got {got}\");");
         }
 
         // parent header support
         if (input.HasParentHeader && derivedStructs.Length > 0)
         {
             string parentPublic = input.IsPublic ? "public " : "";
-            string helperMethodName = $"ThrowIncompatibleCastTo{input.BaseTypeName}Exception";
 
             src.Linebreak();
             src.Doc?.Write($"/// <summary>");
@@ -1547,27 +1500,38 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                 src.Doc?.Write($"/// Reinterprets a compatible <see cref=\"{input.ParentTypeFQN}\"/> value as <see cref=\"{input.BaseTypeFQN}\"/>.");
                 src.Doc?.Write($"/// </summary>");
                 src.Line.Write($"public static unsafe ref {input.BaseTypeFQN} As{input.BaseTypeName}(this ref {input.ParentTypeFQN} self)");
-                using (src.Braces)
-                {
-                    src.Write("\n#if DEBUG");
-                    src.Line.Write($"if (!self.Is{input.BaseTypeName}())");
-                    using (src.Indent)
-                        src.Line.Write($"{helperMethodName}(self.TypeID);");
-
-                    src.Write("\n#endif");
-                    src.Line.Write($"return ref {m}UnsafeUtility.As<{input.ParentTypeFQN}, {input.BaseTypeFQN}>(ref self);");
-                }
-
-                src.Linebreak();
-
-                src.Line.Write($"[{m}BurstDiscard]");
-                src.Line.Write(Alias.NoInline);
-                src.Line.Write($"static void {helperMethodName}({input.RootTypeIDEnumFQN} typeId)");
-                using (src.Indent)
-                    src.Line.Write($"=> throw new global::System.InvalidOperationException($\"Cannot cast {input.ParentTypeName} to {input.BaseTypeName} - type ID is not compatible: {{typeId}}\");");
+                WriteCheckedCast(input.ParentTypeFQN, input.BaseTypeFQN, $"!Is{input.BaseTypeName}(in self)",
+                    $"Cannot cast {input.ParentTypeName} to {input.BaseTypeName} - type ID is not compatible: ");
             }
 
             src.Linebreak();
+        }
+
+        void WriteUnknownTypeCase()
+        {
+            src.Line.Write("default:");
+            using (src.Indent)
+                src.Line.Write($"throw new global::System.InvalidOperationException($\"Unknown {input.BaseTypeName} type ID: {{({formatTypeId}(self.{input.TypeIDFieldName}))}}\");");
+        }
+
+        void WriteCheckedCast(string from, string to, string mismatch, string message)
+        {
+            using (src.Braces)
+            {
+                src.Write("\n#if DEBUG");
+                src.Line.Write($"if ({mismatch})");
+                using (src.Indent)
+                    src.Line.Write($"Throw(self.{input.TypeIDFieldName});");
+                src.Linebreak();
+
+                src.Line.Write(allowBurstPlayerAbort);
+                src.Line.Write(Alias.NoInline);
+                src.Line.Write($"static void Throw({input.TypeIDEnumFQN} actual)");
+                using (src.Indent)
+                    src.Line.Write($"=> throw new global::System.InvalidOperationException($\"{message}{{({formatTypeId}(actual))}}\");");
+                src.Write("\n#endif");
+                src.Line.Write($"return ref {m}UnsafeUtility.As<{from}, {to}>(ref self);");
+            }
         }
     }
 }

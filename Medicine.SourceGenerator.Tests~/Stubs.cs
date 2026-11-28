@@ -105,7 +105,7 @@ static class Stubs
               [AttributeUsage(AttributeTargets.Struct)]
               public sealed class UnionAttribute : Attribute
               {
-                  public UnionAttribute(int id) { }
+                  public UnionAttribute(byte id = 0) { }
               }
 
               [AttributeUsage(AttributeTargets.Struct)]
@@ -271,12 +271,34 @@ static class Stubs
               public interface IValueEnumerable<TEnumerator, TElement> { }
           }
 
+          namespace Unity.Collections
+          {
+              public struct FixedString32Bytes
+              {
+                  string text;
+                  public static implicit operator FixedString32Bytes(string value) => new() { text = value };
+                  public void Append(int value) => text += value;
+                  public override string ToString() => text;
+              }
+
+              public struct FixedString64Bytes
+              {
+                  string text;
+                  public static implicit operator FixedString64Bytes(string value) => new() { text = value };
+                  public void Append(int value) => text += value;
+                  public override string ToString() => text;
+              }
+          }
+
           namespace Unity.Collections.LowLevel.Unsafe
           {
               public static class UnsafeUtility
               {
-                  public static TTo As<TFrom, TTo>(ref TFrom value)
-                      => default!;
+                  public static ref TTo As<TFrom, TTo>(ref TFrom value)
+                      => ref System.Runtime.CompilerServices.Unsafe.As<TFrom, TTo>(ref value);
+
+                  public static int SizeOf<T>()
+                      => System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
 
                   public static unsafe ref T AsRef<T>(void* ptr)
                       => throw new NotSupportedException();
@@ -309,6 +331,9 @@ static class Stubs
 
           namespace Unity.Burst
           {
+              [AttributeUsage(AttributeTargets.Method)]
+              public sealed class BurstDiscardAttribute : Attribute { }
+
               public readonly struct FunctionPointer<T> where T : Delegate
               {
                   public FunctionPointer(IntPtr ptr) { }
@@ -323,6 +348,15 @@ static class Stubs
 
                   public static SharedStatic<T> GetOrCreate<TContext>()
                       => default;
+              }
+          }
+
+          namespace Unity.Burst.CompilerServices
+          {
+              [AttributeUsage(AttributeTargets.Method)]
+              public sealed class IgnoreWarningAttribute : Attribute
+              {
+                  public IgnoreWarningAttribute(int warning) { }
               }
           }
 
