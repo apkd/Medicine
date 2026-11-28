@@ -12,7 +12,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <ProjectReference Include="..\Medicine.SourceGenerator~\Medicine.SourceGenerator.csproj" AdditionalProperties="GenerateAssemblyInfo=false;GenerateTargetFrameworkAttribute=false"/>
+        <ProjectReference Include="..\Medicine.SourceGenerator~\Medicine.SourceGenerator.csproj"/>
     </ItemGroup>
 
 </Project>

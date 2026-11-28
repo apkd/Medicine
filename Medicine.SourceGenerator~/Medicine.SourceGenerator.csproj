@@ -14,6 +14,8 @@
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <RootNamespace>Analyzers</RootNamespace>
         <AssemblyName>Medicine.SourceGenerator</AssemblyName>
+        <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+        <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
         <GenerateDependencyFile>false</GenerateDependencyFile>
         <WarningsAsErrors>true</WarningsAsErrors>
     </PropertyGroup>
