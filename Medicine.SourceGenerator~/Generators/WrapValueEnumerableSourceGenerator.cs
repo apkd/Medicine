@@ -18,19 +18,21 @@ sealed class WrapValueEnumerableSourceGenerator : IIncrementalGenerator
                     predicate: static (x, ct) => x is MethodDeclarationSyntax or PropertyDeclarationSyntax,
                     transform: TransformForCache
                 )
+                .SelectEx(static (x, _) => x.GetOutput())
                 .Combine(context.GetGeneratorEnvironment())
-                .SelectEx((x, ct) => Transform(x.Left, x.Right, ct));
+                .SelectEx(static (x, _) => x.Left with { GeneratorEnvironment = x.Right });
 
         context.RegisterSourceOutputEx(wrapRequests, GenerateSource);
     }
 
-    static ContextWithCacheGeneratorInput TransformForCache(AttributeSyntaxContext context, CancellationToken ct)
+    static DeferredTransform<GeneratorInput> TransformForCache(AttributeSyntaxContext context, CancellationToken ct)
         => new()
         {
-            Context = context,
             SourceGeneratorOutputFilename = GetOutputFilename(context),
             SourceGeneratorLocation = context.TargetNode.GetLocation(),
             Checksum64ForCache = (context.TargetNode.Parent ?? context.TargetNode).GetNodeChecksum(ct),
+            ParseOptions = context.TargetNode.SyntaxTree.Options,
+            Output = new(() => Transform(context, ct)),
         };
 
     record struct GeneratorInput : ISourceGeneratorPassData
@@ -65,9 +67,8 @@ sealed class WrapValueEnumerableSourceGenerator : IIncrementalGenerator
         """.Trim()
         .HtmlEncode();
 
-    static GeneratorInput Transform(ContextWithCacheGeneratorInput cacheInput, GeneratorEnvironment generatorEnvironment, CancellationToken ct)
+    static GeneratorInput Transform(AttributeSyntaxContext context, CancellationToken ct)
     {
-        var context = cacheInput.Context.Value;
         var knownSymbols = context.SemanticModel.Compilation.GetKnownSymbols();
         ITypeSymbol wrapperType;
         string wrapperName;
@@ -212,7 +213,6 @@ sealed class WrapValueEnumerableSourceGenerator : IIncrementalGenerator
             ElementTypeFQN = (retExprType as INamedTypeSymbol)!.TypeArguments.Last().FQN,
             GetEnumeratorNamespace = enumeratorNamespace,
             IsPublic = declSyntax.Modifiers.Any(SyntaxKind.PublicKeyword),
-            GeneratorEnvironment = generatorEnvironment,
         };
     }
 

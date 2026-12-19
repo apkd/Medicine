@@ -126,8 +126,9 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
                 predicate: static (node, _) => node is MethodDeclarationSyntax or LocalFunctionStatementSyntax,
                 transform: TransformForCache
             )
+            .SelectEx(static (x, _) => x.GetOutput())
             .Combine(generatorEnvironment)
-            .SelectEx((x, ct) => Transform(x.Left, x.Right, ct));
+            .SelectEx(static (x, _) => x.Left with { GeneratorEnvironment = x.Right });
 
         context.RegisterSourceOutputEx(inputProvider, GenerateSource);
 
@@ -146,26 +147,25 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
         context.RegisterSourceOutputEx(inheritedForwarderProvider, GenerateInheritedForwardersSource);
     }
 
-    static ContextWithCacheGeneratorInput TransformForCache(AttributeSyntaxContext context, CancellationToken ct)
+    static DeferredTransform<GeneratorInput> TransformForCache(AttributeSyntaxContext context, CancellationToken ct)
         => new()
         {
-            Context = context,
             SourceGeneratorOutputFilename = GetOutputFilename(context),
             SourceGeneratorLocation = context.TargetNode.GetLocation(),
             Checksum64ForCache = (context.TargetNode.Parent ?? context.TargetNode).GetNodeChecksum(ct)
                                  ^ context.TargetSymbol.GetDeclarationHierarchyChecksum(ct),
+            ParseOptions = context.TargetNode.SyntaxTree.Options,
+            Output = new(() => Transform(context, ct)),
         };
 
-    static GeneratorInput Transform(ContextWithCacheGeneratorInput cacheInput, GeneratorEnvironment generatorEnvironment, CancellationToken ct)
+    static GeneratorInput Transform(AttributeSyntaxContext context, CancellationToken ct)
     {
-        var context = cacheInput.Context.Value;
-
         if (context is not { TargetSymbol: IMethodSymbol method })
         {
             return new()
             {
-                SourceGeneratorOutputFilename = cacheInput.SourceGeneratorOutputFilename,
-                SourceGeneratorLocation = cacheInput.SourceGeneratorLocation,
+                SourceGeneratorOutputFilename = GetOutputFilename(context),
+                SourceGeneratorLocation = context.TargetNode.GetLocation(),
                 SourceGeneratorError = "Unexpected target shape for [UnmanagedInvoke].",
             };
         }
@@ -191,8 +191,8 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
         {
             return new()
             {
-                SourceGeneratorOutputFilename = cacheInput.SourceGeneratorOutputFilename,
-                SourceGeneratorLocation = cacheInput.SourceGeneratorLocation,
+                SourceGeneratorOutputFilename = GetOutputFilename(context),
+                SourceGeneratorLocation = context.TargetNode.GetLocation(),
                 SourceGeneratorError = "Unexpected target shape for [UnmanagedInvoke].",
             };
         }
@@ -207,7 +207,6 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
         {
             SourceGeneratorOutputFilename = GetOutputFilename(context),
             SourceGeneratorLocation = new(methodDecl.Identifier.GetLocation()),
-            GeneratorEnvironment = generatorEnvironment,
             ContainingTypeDeclaration = DeconstructContainingTypeDeclaration(methodDecl),
             ContainingTypeFQN = method.ContainingType?.FQN ?? "",
             MethodName = method.Name,

@@ -106,11 +106,14 @@ DiagnosticTest[] cases =
     UnmanagedInvokeSourceGeneratorTest.InterfaceCase,
     UnmanagedInvokeSourceGeneratorTest.InvalidSignatureCase,
     UnmanagedInvokeSourceGeneratorTest.HelperCollisionCase,
+    ParseOptionsIncrementalTest.Case,
+    SameFileIncrementalTest.Case,
     WrapValueEnumerableSourceGeneratorTest.Case,
     ConstantsSourceGeneratorTest.Case,
     ConstantsSourceGeneratorTest.CustomNamespaceAndClassCase,
     ConstantsMissingInputSourceGeneratorTest.Case,
     SyntaxScanTest.Case,
+    CompilationRetentionTest.Case,
     BenchmarkTests.Case,
 ];
 

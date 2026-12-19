@@ -95,23 +95,10 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
         public string? SourceGeneratorError { get; init; }
         public LocationInfo? SourceGeneratorLocation { get; set; }
 
-        public GeneratorEnvironment Environment;
         public EquatableIgnore<Dictionary<INamedTypeSymbol, TrackAttributeSettings>> AttributeSettingsByType;
 
         bool IEquatable<PrecomputedAttributeSettingsData>.Equals(PrecomputedAttributeSettingsData other) => false;
         public readonly override int GetHashCode() => 0;
-    }
-
-    record struct SingletonCacheInput : ISourceGeneratorPassData
-    {
-        public string? SourceGeneratorOutputFilename { get; init; }
-        public string? SourceGeneratorError { get; init; }
-        public LocationInfo? SourceGeneratorLocation { get; set; }
-
-        public GeneratorEnvironment Environment;
-        public EquatableIgnore<AttributeSyntaxContext> Context;
-        public EquatableIgnore<Dictionary<INamedTypeSymbol, TrackAttributeSettings>> AttributeSettingsByType;
-        public ulong Checksum64ForCache;
     }
 
     record struct GeneratorInput : ISourceGeneratorPassData
@@ -130,7 +117,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
         public EquatableArray<string> ContainingTypeDeclaration;
         public string? ContainingTypeFQN;
         public EquatableArray<string> InterfacesWithAttribute;
-        public Defer<TrackInterfaceRegistration[]>? TrackedInterfacesDeferred;
+        public EquatableArray<TrackInterfaceRegistration> TrackedInterfaces;
         public EquatableArray<string> UnmanagedDataFQNs;
         public EquatableArray<string> BaseUnmanagedDataMemberNames;
         public EquatableArray<string> CustomStorageTypeFQNs;
@@ -154,7 +141,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
         public EquatableArray<string> TrackingIdTypeFQNs;
         public string? TypeFQN;
         public string? ContainingTypeFQN;
-        public Defer<string>? TypeDisplayNameBuilderDeferred;
+        public string? TypeDisplayName;
         public bool IsGenericType;
         public TypeFlags Flags;
     }
@@ -218,27 +205,20 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
 
         var singletonAttributeCache = singletons
             .Collect()
-            .Combine(generatorEnvironment)
             .SelectEx(TransformSyntaxContextPrecompute);
 
         var trackAttributeCache = tracked
             .Collect()
-            .Combine(generatorEnvironment)
             .SelectEx(TransformSyntaxContextPrecompute);
 
         context.RegisterSourceOutputEx(
             singletons
                 .Where(static x => x.Context.TargetNode is ClassDeclarationSyntax)
                 .Combine(singletonAttributeCache)
-                .SelectEx(TransformSingletonForCache)
-                .SelectEx((x, ct) => TransformSyntaxContext(
-                        context: x.Context.Value,
-                        attributeSettingsByType: x.AttributeSettingsByType.Value,
-                        environment: x.Environment,
-                        ct: ct,
-                        attributeName: SingletonAttributeMetadataName
-                    )
-                ),
+                .SelectEx(static (x, ct) => TransformForCache(x.Left, ct, () => TransformSyntaxContext(x.Left.Context, x.Right.AttributeSettingsByType, ct, SingletonAttributeMetadataName)))
+                .SelectEx(static (x, _) => x.GetOutput())
+                .Combine(generatorEnvironment)
+                .SelectEx(static (x, _) => x.Left with { Environment = x.Right }),
             GenerateSource
         );
 
@@ -246,15 +226,10 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
             tracked
                 .Where(static x => x.Context.TargetNode is ClassDeclarationSyntax)
                 .Combine(trackAttributeCache)
-                .SelectEx(TransformTrackForCache)
-                .SelectEx((x, ct) => TransformSyntaxContext(
-                        context: x.Context.Value,
-                        attributeSettingsByType: x.AttributeSettingsByType.Value,
-                        environment: x.Environment,
-                        ct: ct,
-                        attributeName: TrackAttributeMetadataName
-                    )
-                ),
+                .SelectEx(static (x, ct) => TransformForCache(x.Left, ct, () => TransformSyntaxContext(x.Left.Context, x.Right.AttributeSettingsByType, ct, TrackAttributeMetadataName)))
+                .SelectEx(static (x, _) => x.GetOutput())
+                .Combine(generatorEnvironment)
+                .SelectEx(static (x, _) => x.Left with { Environment = x.Right }),
             GenerateSource
         );
 
@@ -262,24 +237,10 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
             tracked
                 .Where(static x => x.Context.TargetNode is InterfaceDeclarationSyntax)
                 .Combine(trackAttributeCache)
-                .SelectEx(TransformTrackForCache)
-                .SelectEx((x, ct) =>
-                    {
-                        var input = TransformInterfaceSyntaxContext(
-                            context: x.Context.Value,
-                            attributeSettingsByType: x.AttributeSettingsByType.Value,
-                            ct: ct
-                        );
-
-                        if (input.TypeFQN is not { Length: > 0 })
-                            return input;
-
-                        return input with
-                        {
-                            Environment = x.Environment,
-                        };
-                    }
-                )
+                .SelectEx(static (x, ct) => TransformForCache(x.Left, ct, () => TransformInterfaceSyntaxContext(x.Left.Context, x.Right.AttributeSettingsByType, ct)))
+                .SelectEx(static (x, _) => x.GetOutput())
+                .Combine(generatorEnvironment)
+                .SelectEx(static (x, _) => x.Left with { Environment = x.Right })
                 .Where(x => x is { TypeFQN.Length: > 0, IsGenericType: false }),
             GenerateTrackedInterfaceHelper
         );
@@ -304,38 +265,20 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
         );
     }
 
-    static SingletonCacheInput TransformSingletonForCache(
-        (GeneratorAttributeContextInput Left, PrecomputedAttributeSettingsData Right) input,
-        CancellationToken ct
-    ) => new()
-    {
-        SourceGeneratorOutputFilename = input.Left.SourceGeneratorOutputFilename,
-        SourceGeneratorLocation = input.Left.SourceGeneratorLocation,
-        Environment = input.Right.Environment,
-        Context = input.Left.Context,
-        AttributeSettingsByType = input.Right.AttributeSettingsByType.Value,
-        Checksum64ForCache = input.Left.Context.TargetSymbol.GetDeclarationHierarchyChecksum(ct),
-    };
+    /// <summary>Runs <paramref name="transform"/> again only when the declarations of the target or its base types change.</summary>
+    static DeferredTransform<T> TransformForCache<T>(GeneratorAttributeContextInput target, CancellationToken ct, Func<T> transform)
+        where T : ISourceGeneratorPassData, new()
+        => new()
+        {
+            SourceGeneratorOutputFilename = target.SourceGeneratorOutputFilename,
+            SourceGeneratorLocation = target.SourceGeneratorLocation,
+            Checksum64ForCache = target.Context.TargetSymbol.GetDeclarationHierarchyChecksum(ct),
+            ParseOptions = target.Context.TargetNode.SyntaxTree.Options,
+            Output = new(transform),
+        };
 
-    static SingletonCacheInput TransformTrackForCache(
-        (GeneratorAttributeContextInput Left, PrecomputedAttributeSettingsData Right) input,
-        CancellationToken ct
-    ) => new()
+    static PrecomputedAttributeSettingsData TransformSyntaxContextPrecompute(ImmutableArray<GeneratorAttributeContextInput> passDataArray, CancellationToken ct)
     {
-        SourceGeneratorOutputFilename = input.Left.SourceGeneratorOutputFilename,
-        SourceGeneratorLocation = input.Left.SourceGeneratorLocation,
-        Environment = input.Right.Environment,
-        Context = input.Left.Context,
-        AttributeSettingsByType = input.Right.AttributeSettingsByType.Value,
-        Checksum64ForCache = input.Left.Context.TargetSymbol.GetDeclarationHierarchyChecksum(ct),
-    };
-
-    PrecomputedAttributeSettingsData TransformSyntaxContextPrecompute(
-        (ImmutableArray<GeneratorAttributeContextInput>, GeneratorEnvironment) input,
-        CancellationToken ct
-    )
-    {
-        var (passDataArray, environment) = input;
         var attributeSettingsByType = new Dictionary<INamedTypeSymbol, TrackAttributeSettings>(passDataArray.Length, SymbolEqualityComparer.Default);
 
         foreach (var passData in passDataArray)
@@ -354,7 +297,6 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
         return new()
         {
             SourceGeneratorOutputFilename = $"{nameof(TransformSyntaxContextPrecompute)}.cs",
-            Environment = environment,
             AttributeSettingsByType = attributeSettingsByType,
         };
     }
@@ -362,7 +304,6 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
     static GeneratorInput TransformSyntaxContext(
         AttributeSyntaxContext context,
         Dictionary<INamedTypeSymbol, TrackAttributeSettings>? attributeSettingsByType,
-        GeneratorEnvironment environment,
         CancellationToken ct,
         string attributeName
     )
@@ -666,7 +607,6 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
                 },
                 includeFilename: false
             ),
-            Environment = environment,
             HasIInstanceIndex = hasIIndexInstance,
             EmitIInstanceIndex = emitIIndexInstance,
             SourceGeneratorLocation = sourceLocation,
@@ -683,7 +623,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
             HasBaseDeclarationsWithAttribute = hasBaseDeclarationsWithAttribute,
             ManualInheritanceMismatch = manualInheritanceMismatch,
             InterfacesWithAttribute = interfacesWithAttribute.ToArray(),
-            TrackedInterfacesDeferred = new(() => trackedInterfaces),
+            TrackedInterfaces = trackedInterfaces,
             Flags = 0
                     | (context.SemanticModel.IsAccessible(position: 0, classSymbol) ? IsAccessible : 0)
                     | (classSymbol.ContainingSymbol is { } containing && context.SemanticModel.IsAccessible(position: 0, containing) ? ContainingTypeIsAccessible : 0)
@@ -795,7 +735,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
             CustomStorageTypeFQNs = customStorageTypeFQNs,
             TrackingIdTypeFQNs = trackingIdTypeFQNs,
             TypeFQN = interfaceSymbol.FQN,
-            TypeDisplayNameBuilderDeferred = new(() => interfaceSymbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat).HtmlEncode()),
+            TypeDisplayName = interfaceSymbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat).HtmlEncode(),
             IsGenericType = interfaceSymbol.IsGenericType,
             Flags = 0
                     | (context.SemanticModel.IsAccessible(position: 0, interfaceSymbol) ? IsAccessible : 0)
@@ -863,9 +803,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
             sourceGeneratorErrorLocation: input.SourceGeneratorLocation
         );
 
-        string typeDisplayName
-            = input.TypeDisplayNameBuilderDeferred?.Value
-              ?? input.TypeFQN;
+        string typeDisplayName = input.TypeDisplayName ?? input.TypeFQN;
 
         src.Line.Write(Alias.UsingStorage);
         src.Line.Write(Alias.UsingInline);
@@ -1348,7 +1286,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
 
             EmitTrackLocalUnmanagedAccessors();
 
-            var trackedInterfaces = input.TrackedInterfacesDeferred?.Value ?? [];
+            var trackedInterfaces = input.TrackedInterfaces.AsArray();
 
             IEnumerable<string> EnumerateTrackedInterfaceEnableCalls()
             {

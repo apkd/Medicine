@@ -31,6 +31,12 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         public bool CanSet { get; init; }
     }
 
+    readonly record struct BaseDeferredInput(
+        EquatableArray<InterfaceMemberInput> InterfaceMembers,
+        EquatableArray<HeaderFieldInput> HeaderFields,
+        int EstimatedSizeInBytes
+    );
+
     record struct DerivedInput
     {
         public string Name { get; init; }
@@ -49,6 +55,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
     record struct DerivedDeferredInput
     {
+        public int EstimatedSizeInBytes { get; init; }
         public EquatableArray<string> PublicMethodSignatures { get; init; }
         public EquatableArray<string> PublicGettableProperties { get; init; }
         public EquatableArray<string> PublicSettableProperties { get; init; }
@@ -81,12 +88,23 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         public EquatableArray<string> Declaration { get; init; }
         public byte? ForcedId { get; init; }
         public DerivedFacts Facts { get; init; }
+        public DerivedDeferredInput DeferredInput { get; init; }
 
-        public Defer<int>? EstimatedSizeInBytesDeferred { get; init; }
-        public Defer<DerivedDeferredInput>? DeferredInputBuilderDeferred { get; init; }
+        /// <summary>
+        /// Builds <see cref="DeferredInput"/> from the symbol; excluded from equality.
+        /// </summary>
+        public Defer<DerivedDeferredInput>? DeferredInputBuilder { get; init; }
 
         // ReSharper disable once UnusedAutoPropertyAccessor.Local
         public ulong DerivedTextCheckSumForCache { get; init; }
+
+        /// <summary>
+        /// Runs <see cref="DeferredInputBuilder"/>. The step after the transform calls this, so the builder runs only for new
+        /// or changed items, and then drops its factory. Roslyn keeps the transform's previous item when a new one equals it,
+        /// and an unevaluated builder in that item would keep the symbol's compilation alive.
+        /// </summary>
+        public readonly Derived WithDeferredInput()
+            => this with { DeferredInput = DeferredInputBuilder?.Value ?? default, DeferredInputBuilder = null };
     }
 
     record struct GeneratorInput : ISourceGeneratorPassData
@@ -116,13 +134,20 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         public bool IsPublic { get; init; }
         public bool IsGenericType { get; init; }
 
-        public Defer<InterfaceMemberInput[]>? InterfaceMembersBuilderDeferred { get; init; }
-        public Defer<HeaderFieldInput[]>? HeaderFieldsBuilderDeferred { get; init; }
+        public BaseDeferredInput DeferredInput { get; init; }
         public EquatableArray<DerivedInput> DerivedStructs { get; init; }
-        public Defer<int>? EstimatedBaseSizeInBytesBuilderDeferred { get; init; }
+
+        /// <summary>
+        /// Builds <see cref="DeferredInput"/> from the symbols; excluded from equality.
+        /// </summary>
+        public Defer<BaseDeferredInput>? DeferredInputBuilder { get; init; }
 
         // ReSharper disable once UnusedAutoPropertyAccessor.Local
         public ulong BaseTextCheckSumForCache { get; init; }
+
+        /// <inheritdoc cref="Derived.WithDeferredInput"/>
+        public readonly GeneratorInput WithDeferredInput()
+            => this with { DeferredInput = DeferredInputBuilder?.Value ?? default, DeferredInputBuilder = null };
     }
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -137,7 +162,8 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                 fullyQualifiedMetadataName: UnionHeaderStructAttributeMetadataName,
                 predicate: (node, _) => node is StructDeclarationSyntax,
                 transform: TransformBase
-            );
+            )
+            .SelectEx(static (x, _) => x.WithDeferredInput());
 
         var candidateStructs = context
             .ForAttributeEx(
@@ -145,6 +171,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                 predicate: (node, _) => node is StructDeclarationSyntax { BaseList.Types.Count: > 0 },
                 transform: TransformDerivedCandidate
             )
+            .SelectEx(static (x, _) => x.WithDeferredInput())
             .Collect();
 
         context.RegisterSourceOutputEx(
@@ -248,7 +275,6 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         return new()
         {
             SourceGeneratorOutputFilename = outputFilename,
-            SourceGeneratorLocation = context.TargetNode.GetLocation(),
             BaseDeclaration = Utility.DeconstructTypeDeclaration(structDecl),
             BaseTypeName = symbol.Name,
             BaseTypeFQN = baseTypeFQN,
@@ -267,11 +293,13 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
             ParentTypeFQN = hasNestedParent ? parentHeader!.FQN : "",
             ParentIsGenericType = hasNestedParent && parentHeader!.IsGenericType,
             IsPublic = structDecl.Modifiers.Any(SyntaxKind.PublicKeyword),
-            InterfaceMembersBuilderDeferred = new(() => BuildInterfaceMembers(interfaceSymbol)),
-            HeaderFieldsBuilderDeferred = new(() => BuildHeaderFields(baseSymbol)),
             IsGenericType = baseSymbol.IsGenericType,
-            EstimatedBaseSizeInBytesBuilderDeferred = new(() => StructSizeEstimator.EstimateTypeSizeInBytes(baseSymbol)),
-            BaseTextCheckSumForCache = structDecl.GetNodeChecksum(ct),
+            DeferredInputBuilder = new(() => new(
+                BuildInterfaceMembers(interfaceSymbol),
+                BuildHeaderFields(baseSymbol),
+                StructSizeEstimator.EstimateTypeSizeInBytes(baseSymbol)
+            )),
+            BaseTextCheckSumForCache = structDecl.SyntaxTree.GetText(ct).CalculateChecksum64(),
         };
 
         static bool ImplementsInterface(INamedTypeSymbol symbol, INamedTypeSymbol interfaceSymbol)
@@ -501,8 +529,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
             Declaration = Utility.DeconstructTypeDeclaration(structDecl),
             ForcedId = forcedId,
             Facts = BuildDerivedFacts(symbol),
-            EstimatedSizeInBytesDeferred = new(() => StructSizeEstimator.EstimateTypeSizeInBytes(symbol)),
-            DeferredInputBuilderDeferred = new(() => BuildDerivedDeferredInput(symbol)),
+            DeferredInputBuilder = new(() => BuildDerivedDeferredInput(symbol)),
             DerivedTextCheckSumForCache = fileChecksum,
         };
     }
@@ -579,6 +606,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
         return new()
         {
+            EstimatedSizeInBytes = StructSizeEstimator.EstimateTypeSizeInBytes(symbol),
             PublicMethodSignatures = ToSortedArray(publicMethodSignatures),
             PublicGettableProperties = ToSortedArray(publicGettableProperties),
             PublicSettableProperties = ToSortedArray(publicSettableProperties),
@@ -762,7 +790,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
             if (!candidate.Facts.BelongsTo(interfaceFQN, headerFQN))
                 continue;
 
-            var deferredInput = candidate.DeferredInputBuilderDeferred?.Value ?? default;
+            var deferredInput = candidate.DeferredInput;
 
             derivedStructs.Add(
                 new()
@@ -771,7 +799,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                     FQN = candidate.DerivedFQN,
                     Declaration = candidate.Declaration,
                     AssignedId = assigned.AssignedId,
-                    EstimatedSizeInBytes = candidate.EstimatedSizeInBytesDeferred?.Value ?? -1,
+                    EstimatedSizeInBytes = deferredInput.EstimatedSizeInBytes,
                     HasDirectHeader = candidate.Facts.DirectHeaderFQN.Equals(headerFQN, Ordinal),
                     PublicMethodSignatures = deferredInput.PublicMethodSignatures,
                     PublicGettableProperties = deferredInput.PublicGettableProperties,
@@ -871,9 +899,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
         string extensionsName = $"{input.BaseTypeName}Extensions";
         var derivedStructs = input.DerivedStructs.AsArray();
-        var interfaceMembers = input.InterfaceMembersBuilderDeferred?.Value ?? [];
-        var headerFields = input.HeaderFieldsBuilderDeferred?.Value ?? [];
-        int wrapperSizeInBytes = input.EstimatedBaseSizeInBytesBuilderDeferred?.Value ?? -1;
+        var (interfaceMembers, headerFields, wrapperSizeInBytes) = input.DeferredInput;
 
         foreach (var derived in derivedStructs)
             if (derived.EstimatedSizeInBytes > wrapperSizeInBytes)

@@ -200,6 +200,13 @@ static class RoslynHarness
             options: compilationOptions
         );
 
+    /// <summary>The generated sources and diagnostics of the driver's last run, as one string.</summary>
+    public static string Describe(GeneratorDriver driver)
+    {
+        var run = driver.GetRunResult();
+        return string.Join(Environment.NewLine, run.GeneratedTrees.Select(x => x.ToString()).Concat(run.Diagnostics.Select(x => x.ToString())));
+    }
+
     public static Diagnostic[] RunAnalyzers(CSharpCompilation compilation, params DiagnosticAnalyzer[] analyzers)
         => compilation
             .WithAnalyzers([.. analyzers])
