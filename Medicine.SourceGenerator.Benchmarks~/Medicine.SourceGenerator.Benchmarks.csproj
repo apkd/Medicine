@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <LangVersion>preview</LangVersion>
+        <Configuration>Release</Configuration>
+        <!-- the SDK has already applied its Debug defaults when this file sets Configuration -->
+        <Optimize>true</Optimize>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <UseAppHost>false</UseAppHost>
+        <ServerGarbageCollection>true</ServerGarbageCollection>
+        <AssemblyName>sgbench</AssemblyName>
+        <GenerateDependencyFile>false</GenerateDependencyFile>
+        <PathMap>$(MSBuildProjectDirectory)=/sgbench</PathMap>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <!-- Compiled against the oldest Roslyn that Unity ships; the Roslyn being measured is loaded at runtime (see Program.cs). -->
+        <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.3.0" ExcludeAssets="runtime"/>
+        <PackageReference Include="Microsoft.CodeAnalysis.Common" Version="4.3.0" ExcludeAssets="runtime"/>
+    </ItemGroup>
+
+    <!-- Unity ignores folders ending in ~. Consumers run this copy without a build or restore. -->
+    <Target Name="BundleBenchmark" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+        <Copy SourceFiles="$(TargetPath);$(ProjectRuntimeConfigFilePath)"
+              DestinationFolder="$(MSBuildProjectDirectory)/../Tools~" SkipUnchangedFiles="true"/>
+    </Target>
+
+</Project>

@@ -109,6 +109,7 @@ DiagnosticTest[] cases =
     ConstantsSourceGeneratorTest.Case,
     ConstantsSourceGeneratorTest.CustomNamespaceAndClassCase,
     ConstantsMissingInputSourceGeneratorTest.Case,
+    BenchmarkTests.Case,
 ];
 
 var testResults = new List<TestResult>(cases.Length);

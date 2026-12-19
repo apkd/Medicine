@@ -13,6 +13,8 @@
 
     <ItemGroup>
         <ProjectReference Include="..\Medicine.SourceGenerator~\Medicine.SourceGenerator.csproj"/>
+        <ProjectReference Include="..\Medicine.SourceGenerator.Benchmarks~\Medicine.SourceGenerator.Benchmarks.csproj"
+                          ReferenceOutputAssembly="false" AdditionalProperties="Configuration=Release"/>
     </ItemGroup>
 
 </Project>

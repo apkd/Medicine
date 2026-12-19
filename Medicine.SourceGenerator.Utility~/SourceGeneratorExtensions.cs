@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
-using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 
@@ -10,7 +11,7 @@ using Microsoft.CodeAnalysis.Text;
 /// These extensions wrap various <see cref="IncrementalValueProviderExtensions"/>,
 /// <see cref="IncrementalGeneratorInitializationContext"/> and <see cref="SyntaxValueProvider"/>
 /// methods so that we can have more control over the generator lifecycle.
-/// This lets us catch exceptions and handle errors and measure the time it takes to run the generator stages
+/// This lets us catch exceptions and handle errors, name the pipeline steps so that their timings can be measured,
 /// and wrap the code generation process in a simpler API based on <see cref="SourceWriter"/>.
 /// </summary>
 public static class SourceGeneratorExtensions
@@ -18,34 +19,52 @@ public static class SourceGeneratorExtensions
     extension<TSource>(IncrementalValueProvider<TSource> source)
     {
         /// <summary>
-        /// Projects each input into zero or more outputs with exception handling and metric reporting.
+        /// Projects each input into zero or more outputs with exception handling and a step name.
         /// </summary>
         /// <typeparam name="TResult">Output item type.</typeparam>
         /// <param name="selector">Projection function.</param>
         /// <returns>A provider that emits the projected outputs.</returns>
-        public IncrementalValuesProvider<TResult> SelectManyEx<TResult>(Func<TSource, CancellationToken, ImmutableArray<TResult>> selector)
+        public IncrementalValuesProvider<TResult> SelectManyEx<TResult>(
+            Func<TSource, CancellationToken, ImmutableArray<TResult>> selector,
+            [CallerArgumentExpression(nameof(selector))] string selectorExpression = "",
+            [CallerLineNumber] int line = 0
+        )
             where TResult : ISourceGeneratorPassData, new()
-            => source.SelectMany((input, ct) => TrySelectMany(input, ct, selector));
+            => source
+                .SelectMany((input, ct) => TrySelectMany(input, ct, selector))
+                .WithTrackingName(StepName(selectorExpression, line));
 
         /// <summary>
-        /// Projects each input into zero or more outputs with exception handling and metric reporting.
+        /// Projects each input into zero or more outputs with exception handling and a step name.
         /// </summary>
         /// <typeparam name="TResult">Output item type.</typeparam>
         /// <param name="selector">Projection function.</param>
         /// <returns>A provider that emits the projected outputs.</returns>
-        public IncrementalValuesProvider<TResult> SelectManyEx<TResult>(Func<TSource, CancellationToken, IEnumerable<TResult>> selector)
+        public IncrementalValuesProvider<TResult> SelectManyEx<TResult>(
+            Func<TSource, CancellationToken, IEnumerable<TResult>> selector,
+            [CallerArgumentExpression(nameof(selector))] string selectorExpression = "",
+            [CallerLineNumber] int line = 0
+        )
             where TResult : ISourceGeneratorPassData, new()
-            => source.SelectMany((input, ct) => TrySelectMany(input, ct, (x, y) => selector(x, y).ToImmutableArray()));
+            => source
+                .SelectMany((input, ct) => TrySelectMany(input, ct, (x, y) => selector(x, y).ToImmutableArray()))
+                .WithTrackingName(StepName(selectorExpression, line));
 
         /// <summary>
-        /// Projects each input into a single output with exception handling and metric reporting.
+        /// Projects each input into a single output with exception handling and a step name.
         /// </summary>
         /// <typeparam name="TResult">Output item type.</typeparam>
         /// <param name="selector">Projection function.</param>
         /// <returns>A provider that emits the projected output.</returns>
-        public IncrementalValueProvider<TResult> SelectEx<TResult>(Func<TSource, CancellationToken, TResult> selector)
+        public IncrementalValueProvider<TResult> SelectEx<TResult>(
+            Func<TSource, CancellationToken, TResult> selector,
+            [CallerArgumentExpression(nameof(selector))] string selectorExpression = "",
+            [CallerLineNumber] int line = 0
+        )
             where TResult : ISourceGeneratorPassData, new()
-            => source.Select((input, ct) => TrySelect(input, ct, selector));
+            => source
+                .Select((input, ct) => TrySelect(input, ct, selector))
+                .WithTrackingName(StepName(selectorExpression, line));
 
         /// <summary>
         /// Combines three incremental providers into a single tuple provider.
@@ -65,34 +84,52 @@ public static class SourceGeneratorExtensions
     extension<TSource>(IncrementalValuesProvider<TSource> source)
     {
         /// <summary>
-        /// Projects each input into zero or more outputs with exception handling and metric reporting.
+        /// Projects each input into zero or more outputs with exception handling and a step name.
         /// </summary>
         /// <typeparam name="TResult">Output item type.</typeparam>
         /// <param name="selector">Projection function.</param>
         /// <returns>A provider that emits the projected outputs.</returns>
-        public IncrementalValuesProvider<TResult> SelectManyEx<TResult>(Func<TSource, CancellationToken, ImmutableArray<TResult>> selector)
+        public IncrementalValuesProvider<TResult> SelectManyEx<TResult>(
+            Func<TSource, CancellationToken, ImmutableArray<TResult>> selector,
+            [CallerArgumentExpression(nameof(selector))] string selectorExpression = "",
+            [CallerLineNumber] int line = 0
+        )
             where TResult : ISourceGeneratorPassData, new()
-            => source.SelectMany((input, ct) => TrySelectMany(input, ct, selector));
+            => source
+                .SelectMany((input, ct) => TrySelectMany(input, ct, selector))
+                .WithTrackingName(StepName(selectorExpression, line));
 
         /// <summary>
-        /// Projects each input into zero or more outputs with exception handling and metric reporting.
+        /// Projects each input into zero or more outputs with exception handling and a step name.
         /// </summary>
         /// <typeparam name="TResult">Output item type.</typeparam>
         /// <param name="selector">Projection function.</param>
         /// <returns>A provider that emits the projected outputs.</returns>
-        public IncrementalValuesProvider<TResult> SelectManyEx<TResult>(Func<TSource, CancellationToken, IEnumerable<TResult>> selector)
+        public IncrementalValuesProvider<TResult> SelectManyEx<TResult>(
+            Func<TSource, CancellationToken, IEnumerable<TResult>> selector,
+            [CallerArgumentExpression(nameof(selector))] string selectorExpression = "",
+            [CallerLineNumber] int line = 0
+        )
             where TResult : ISourceGeneratorPassData, new()
-            => source.SelectMany((input, ct) => TrySelectMany(input, ct, (x, y) => selector(x, y).ToImmutableArray()));
+            => source
+                .SelectMany((input, ct) => TrySelectMany(input, ct, (x, y) => selector(x, y).ToImmutableArray()))
+                .WithTrackingName(StepName(selectorExpression, line));
 
         /// <summary>
-        /// Projects each input into a single output with exception handling and metric reporting.
+        /// Projects each input into a single output with exception handling and a step name.
         /// </summary>
         /// <typeparam name="TResult">Output item type.</typeparam>
         /// <param name="selector">Projection function.</param>
         /// <returns>A provider that emits the projected output.</returns>
-        public IncrementalValuesProvider<TResult> SelectEx<TResult>(Func<TSource, CancellationToken, TResult> selector)
+        public IncrementalValuesProvider<TResult> SelectEx<TResult>(
+            Func<TSource, CancellationToken, TResult> selector,
+            [CallerArgumentExpression(nameof(selector))] string selectorExpression = "",
+            [CallerLineNumber] int line = 0
+        )
             where TResult : ISourceGeneratorPassData, new()
-            => source.Select((input, ct) => TrySelect(input, ct, selector));
+            => source
+                .Select((input, ct) => TrySelect(input, ct, selector))
+                .WithTrackingName(StepName(selectorExpression, line));
 
         /// <summary>
         /// Combines an incremental sequence with two additional providers into a tuple sequence.
@@ -178,7 +215,7 @@ public static class SourceGeneratorExtensions
     {
         /// <summary>
         /// Wraps <see cref="SyntaxValueProvider.ForAttributeWithMetadataName{T}(string, Func{SyntaxNode, CancellationToken, bool}, Func{GeneratorAttributeSyntaxContext, CancellationToken, T})"/>
-        /// with exception handling and metric reporting.
+        /// with exception handling and a step name.
         /// </summary>
         /// <typeparam name="TResult">Output item type.</typeparam>
         /// <param name="fullyQualifiedMetadataName">Attribute metadata name to match.</param>
@@ -188,30 +225,43 @@ public static class SourceGeneratorExtensions
         public IncrementalValuesProvider<TResult> ForAttributeWithMetadataNameEx<TResult>(
             string fullyQualifiedMetadataName,
             Func<SyntaxNode, CancellationToken, bool> predicate,
-            Func<GeneratorAttributeSyntaxContext, CancellationToken, TResult> transform
+            Func<GeneratorAttributeSyntaxContext, CancellationToken, TResult> transform,
+            [CallerLineNumber] int line = 0
         ) where TResult : ISourceGeneratorPassData, new()
-            => provider.ForAttributeWithMetadataName<TResult>(
-                fullyQualifiedMetadataName,
-                predicate,
-                transform: (context, ct) =>
-                {
-                    try
+            => provider
+                .ForAttributeWithMetadataName<TResult>(
+                    fullyQualifiedMetadataName,
+                    predicate,
+                    transform: (context, ct) =>
                     {
-                        var time = Stopwatch.StartNew();
-                        var output = transform(context, ct);
-                        float elapsed = (float)time.Elapsed.TotalMilliseconds;
-                        if (output is { SourceGeneratorOutputFilename: { Length: > 0 } filename })
-                            SourceGeneratorMetrics.Reporter?.Report(filename, Stat.TransformTimeMs, elapsed);
-
-                        return output;
+                        try
+                        {
+                            return transform(context, ct);
+                        }
+                        catch (Exception exception)
+                        {
+                            return ErrorResult<TResult>(exception, context.TargetNode.GetLocation());
+                        }
                     }
-                    catch (Exception exception)
-                    {
-                        return ErrorResult<TResult>(exception, context.TargetNode.GetLocation());
-                    }
-                }
-            );
+                )
+                .WithTrackingName(StepName(fullyQualifiedMetadataName, line));
     }
+
+    /// <summary>
+    /// Names a pipeline step after the method that its selector calls and the line of the call,
+    /// e.g. <c>TransformBase:136</c>, so that step timings can be told apart.
+    /// </summary>
+    static string StepName(string selector, int line)
+    {
+        int arrow = selector.IndexOf("=>", StringComparison.Ordinal);
+        var name = arrow < 0 ? selector.Substring(selector.LastIndexOf('.') + 1)
+            : calledMethod.Match(selector, arrow) is { Success: true } match ? match.Groups[1].Value
+            : "lambda";
+
+        return $"{name}:{line}";
+    }
+
+    static readonly Regex calledMethod = new(@"(\w+)\s*[(<]", RegexOptions.CultureInvariant);
 
     static TResult TrySelect<TSource, TResult>(
         TSource input,
@@ -221,13 +271,7 @@ public static class SourceGeneratorExtensions
     {
         try
         {
-            var time = Stopwatch.StartNew();
-            var output = selector(input, ct);
-            float elapsed = (float)time.Elapsed.TotalMilliseconds;
-            if (output is { SourceGeneratorOutputFilename: { Length: > 0 } filename })
-                SourceGeneratorMetrics.Reporter?.Report(filename, Stat.TransformTimeMs, elapsed);
-
-            return output;
+            return selector(input, ct);
         }
         catch (Exception exception)
         {
@@ -243,13 +287,7 @@ public static class SourceGeneratorExtensions
     {
         try
         {
-            var time = Stopwatch.StartNew();
-            var output = selector(input, ct);
-            float elapsed = (float)time.Elapsed.TotalMilliseconds;
-            if (output.FirstOrDefault() is { SourceGeneratorOutputFilename: { Length: > 0 } filename })
-                SourceGeneratorMetrics.Reporter?.Report(filename, Stat.TransformTimeMs, elapsed);
-
-            return output;
+            return selector(input, ct);
         }
         catch (Exception exception)
         {
@@ -288,13 +326,7 @@ public static class SourceGeneratorExtensions
             // main path - try to generate the source
             try
             {
-                var time = Stopwatch.StartNew();
-
-                // invoke generator action
                 action(context, writer, input);
-
-                float elapsed = (float)time.Elapsed.TotalMilliseconds;
-                SourceGeneratorMetrics.Reporter?.Report(input.SourceGeneratorOutputFilename, Stat.SourceGenerationTimeMs, elapsed);
                 if (writer.IsDirty)
                     AddOutputSourceTextToCompilation(input.SourceGeneratorOutputFilename!, context, writer);
 
@@ -322,21 +354,7 @@ public static class SourceGeneratorExtensions
     }
 
     static void AddOutputSourceTextToCompilation(string filename, SourceProductionContext context, SourceWriter writer)
-    {
-        string output = writer.ToString();
-
-        if (SourceGeneratorMetrics.Reporter is { } reporter)
-        {
-            int lineCount = 0;
-            foreach (var c in output.AsSpan())
-                if (c is '\n')
-                    lineCount++;
-
-            reporter.Report(filename, Stat.LinesOfCodeGenerated, lineCount);
-        }
-
-        context.AddSource(filename, SourceText.From(output, Encoding.UTF8));
-    }
+        => context.AddSource(filename, SourceText.From(writer.ToString(), Encoding.UTF8));
 }
 
 
