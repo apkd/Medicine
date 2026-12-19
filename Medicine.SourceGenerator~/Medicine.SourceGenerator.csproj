@@ -26,6 +26,8 @@
 
     <PropertyGroup Condition=" '$(Configuration)' == 'Release' ">
         <DebugType>none</DebugType>
+        <!-- the SDK has already applied its Debug defaults when this file sets Configuration, so Release must opt in -->
+        <Optimize>true</Optimize>
     </PropertyGroup>
 
     <ItemGroup>
