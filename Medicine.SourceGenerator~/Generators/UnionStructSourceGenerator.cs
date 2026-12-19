@@ -132,15 +132,15 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
             HasFixedStringBytes: c.GetTypeByMetadataName("Unity.Collections.FixedString32Bytes") is not null
         ));
 
-        var baseStructs = context.SyntaxProvider
-            .ForAttributeWithMetadataNameEx(
+        var baseStructs = context
+            .ForAttributeEx(
                 fullyQualifiedMetadataName: UnionHeaderStructAttributeMetadataName,
                 predicate: (node, _) => node is StructDeclarationSyntax,
                 transform: TransformBase
             );
 
-        var candidateStructs = context.SyntaxProvider
-            .ForAttributeWithMetadataNameEx(
+        var candidateStructs = context
+            .ForAttributeEx(
                 fullyQualifiedMetadataName: UnionStructAttributeMetadataName,
                 predicate: (node, _) => node is StructDeclarationSyntax { BaseList.Types.Count: > 0 },
                 transform: TransformDerivedCandidate
@@ -159,7 +159,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         );
     }
 
-    static string? GetOutputFilename(GeneratorAttributeSyntaxContext context)
+    static string? GetOutputFilename(AttributeSyntaxContext context)
     {
         if (context.TargetNode is not TypeDeclarationSyntax
             {
@@ -177,7 +177,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         );
     }
 
-    static GeneratorInput TransformBase(GeneratorAttributeSyntaxContext context, CancellationToken ct)
+    static GeneratorInput TransformBase(AttributeSyntaxContext context, CancellationToken ct)
     {
         string? outputFilename = GetOutputFilename(context);
 
@@ -478,7 +478,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         return result.ToArray();
     }
 
-    static Derived TransformDerivedCandidate(GeneratorAttributeSyntaxContext context, CancellationToken ct)
+    static Derived TransformDerivedCandidate(AttributeSyntaxContext context, CancellationToken ct)
     {
         if (context.TargetNode is not StructDeclarationSyntax structDecl || context.TargetSymbol is not INamedTypeSymbol symbol)
             return default;

@@ -167,8 +167,7 @@ public sealed class UnmanagedAccessSourceGenerator : IIncrementalGenerator
         var generatorEnvironment = context.GetGeneratorEnvironment();
 
         var inputProvider = context
-            .SyntaxProvider
-            .ForAttributeWithMetadataNameEx(
+            .ForAttributeEx(
                 fullyQualifiedMetadataName: UnmanagedAccessAttributeMetadataName,
                 predicate: static (node, _) => node is ClassDeclarationSyntax,
                 transform: TransformSyntaxContext
@@ -195,7 +194,7 @@ public sealed class UnmanagedAccessSourceGenerator : IIncrementalGenerator
         );
     }
 
-    static GeneratorInput TransformSyntaxContext(GeneratorAttributeSyntaxContext context, CancellationToken ct)
+    static GeneratorInput TransformSyntaxContext(AttributeSyntaxContext context, CancellationToken ct)
     {
         if (context.TargetNode is not TypeDeclarationSyntax typeDecl)
             return default;
@@ -866,7 +865,7 @@ public sealed class UnmanagedAccessSourceGenerator : IIncrementalGenerator
             ? value
             : $"@{value}";
 
-    static string? GetOutputFilename(GeneratorAttributeSyntaxContext context)
+    static string? GetOutputFilename(AttributeSyntaxContext context)
     {
         if (context.TargetNode is not TypeDeclarationSyntax
             {

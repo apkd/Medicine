@@ -36,8 +36,8 @@ public sealed class ConstantsSourceGenerator : IIncrementalGenerator
             .Where(x => x.Path.EndsWith("TagManager.asset", Ordinal))
             .Collect();
 
-        var assemblyWithAttributeProvider = init.SyntaxProvider
-            .ForAttributeWithMetadataNameEx(
+        var assemblyWithAttributeProvider = init
+            .ForAttributeEx(
                 fullyQualifiedMetadataName: GenerateConstantsAttributeMetadataName,
                 predicate: (x, ct) => true,
                 transform: (x, ct) =>

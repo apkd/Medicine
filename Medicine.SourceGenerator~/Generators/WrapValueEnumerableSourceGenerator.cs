@@ -13,8 +13,7 @@ sealed class WrapValueEnumerableSourceGenerator : IIncrementalGenerator
     {
         var wrapRequests =
             context
-                .SyntaxProvider
-                .ForAttributeWithMetadataNameEx(
+                .ForAttributeEx(
                     fullyQualifiedMetadataName: WrapValueEnumerableAttributeMetadataName,
                     predicate: static (x, ct) => x is MethodDeclarationSyntax or PropertyDeclarationSyntax,
                     transform: TransformForCache
@@ -25,7 +24,7 @@ sealed class WrapValueEnumerableSourceGenerator : IIncrementalGenerator
         context.RegisterSourceOutputEx(wrapRequests, GenerateSource);
     }
 
-    static ContextWithCacheGeneratorInput TransformForCache(GeneratorAttributeSyntaxContext context, CancellationToken ct)
+    static ContextWithCacheGeneratorInput TransformForCache(AttributeSyntaxContext context, CancellationToken ct)
         => new()
         {
             Context = context,
@@ -217,7 +216,7 @@ sealed class WrapValueEnumerableSourceGenerator : IIncrementalGenerator
         };
     }
 
-    static string? GetOutputFilename(GeneratorAttributeSyntaxContext context)
+    static string? GetOutputFilename(AttributeSyntaxContext context)
     {
         if (context.TargetNode is not MemberDeclarationSyntax memberDecl)
             return null;

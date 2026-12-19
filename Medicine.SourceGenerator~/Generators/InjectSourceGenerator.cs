@@ -107,8 +107,8 @@ public sealed class InjectSourceGenerator : IIncrementalGenerator
 
     void IIncrementalGenerator.Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var syntaxProvider = context.SyntaxProvider
-            .ForAttributeWithMetadataNameEx(
+        var syntaxProvider = context
+            .ForAttributeEx(
                 fullyQualifiedMetadataName: InjectAttributeMetadataName,
                 predicate: static (node, _)
                     => node switch
@@ -136,7 +136,7 @@ public sealed class InjectSourceGenerator : IIncrementalGenerator
         );
     }
 
-    static GeneratorInput TransformSyntaxContext(GeneratorAttributeSyntaxContext context, CT ct)
+    static GeneratorInput TransformSyntaxContext(AttributeSyntaxContext context, CT ct)
     {
         var targetNode = context.TargetNode;
 
@@ -664,7 +664,7 @@ public sealed class InjectSourceGenerator : IIncrementalGenerator
         return output;
     }
 
-    static string? GetOutputFilename(GeneratorAttributeSyntaxContext context)
+    static string? GetOutputFilename(AttributeSyntaxContext context)
     {
         var targetNode = context.TargetNode;
 

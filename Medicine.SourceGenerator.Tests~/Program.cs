@@ -109,6 +109,7 @@ DiagnosticTest[] cases =
     ConstantsSourceGeneratorTest.Case,
     ConstantsSourceGeneratorTest.CustomNamespaceAndClassCase,
     ConstantsMissingInputSourceGeneratorTest.Case,
+    SyntaxScanTest.Case,
     BenchmarkTests.Case,
 ];
 

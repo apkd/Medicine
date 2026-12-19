@@ -109,7 +109,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
         public LocationInfo? SourceGeneratorLocation { get; set; }
 
         public GeneratorEnvironment Environment;
-        public EquatableIgnore<GeneratorAttributeSyntaxContext> Context;
+        public EquatableIgnore<AttributeSyntaxContext> Context;
         public EquatableIgnore<Dictionary<INamedTypeSymbol, TrackAttributeSettings>> AttributeSettingsByType;
         public ulong Checksum64ForCache;
     }
@@ -204,33 +204,31 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
 
         var generatorEnvironment = context.GetGeneratorEnvironment();
 
-        var singletonAttributeCache = context.SyntaxProvider
-            .ForAttributeWithMetadataNameEx(
-                fullyQualifiedMetadataName: SingletonAttributeMetadataName,
-                predicate: static (node, _) => true,
-                transform: static (context, _) => new GeneratorAttributeContextInput(context, x => GetOutputFilename(x, $"[{SingletonAttributeNameShort}]"))
-            )
+        var singletons = context.ForAttributeEx(
+            fullyQualifiedMetadataName: SingletonAttributeMetadataName,
+            predicate: static (node, _) => true,
+            transform: static (context, _) => new GeneratorAttributeContextInput(context, x => GetOutputFilename(x, $"[{SingletonAttributeNameShort}]"))
+        );
+
+        var tracked = context.ForAttributeEx(
+            fullyQualifiedMetadataName: TrackAttributeMetadataName,
+            predicate: static (node, _) => true,
+            transform: static (context, _) => new GeneratorAttributeContextInput(context, x => GetOutputFilename(x, $"[{TrackAttributeNameShort}]"))
+        );
+
+        var singletonAttributeCache = singletons
             .Collect()
             .Combine(generatorEnvironment)
             .SelectEx(TransformSyntaxContextPrecompute);
 
-        var trackAttributeCache = context.SyntaxProvider
-            .ForAttributeWithMetadataNameEx(
-                fullyQualifiedMetadataName: TrackAttributeMetadataName,
-                predicate: static (node, _) => true,
-                transform: static (context, _) => new GeneratorAttributeContextInput(context, x => GetOutputFilename(x, $"[{TrackAttributeNameShort}]"))
-            )
+        var trackAttributeCache = tracked
             .Collect()
             .Combine(generatorEnvironment)
             .SelectEx(TransformSyntaxContextPrecompute);
 
         context.RegisterSourceOutputEx(
-            context.SyntaxProvider
-                .ForAttributeWithMetadataNameEx(
-                    fullyQualifiedMetadataName: SingletonAttributeMetadataName,
-                    predicate: static (node, _) => node is ClassDeclarationSyntax,
-                    transform: static (context, _) => new GeneratorAttributeContextInput(context, x => GetOutputFilename(x, $"[{SingletonAttributeNameShort}]"))
-                )
+            singletons
+                .Where(static x => x.Context.TargetNode is ClassDeclarationSyntax)
                 .Combine(singletonAttributeCache)
                 .SelectEx(TransformSingletonForCache)
                 .SelectEx((x, ct) => TransformSyntaxContext(
@@ -245,12 +243,8 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
         );
 
         context.RegisterSourceOutputEx(
-            context.SyntaxProvider
-                .ForAttributeWithMetadataNameEx(
-                    fullyQualifiedMetadataName: TrackAttributeMetadataName,
-                    predicate: static (node, _) => node is ClassDeclarationSyntax,
-                    transform: static (context, _) => new GeneratorAttributeContextInput(context, x => GetOutputFilename(x, $"[{TrackAttributeNameShort}]"))
-                )
+            tracked
+                .Where(static x => x.Context.TargetNode is ClassDeclarationSyntax)
                 .Combine(trackAttributeCache)
                 .SelectEx(TransformTrackForCache)
                 .SelectEx((x, ct) => TransformSyntaxContext(
@@ -265,12 +259,8 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
         );
 
         context.RegisterSourceOutputEx(
-            context.SyntaxProvider
-                .ForAttributeWithMetadataNameEx(
-                    fullyQualifiedMetadataName: TrackAttributeMetadataName,
-                    predicate: static (node, _) => node is InterfaceDeclarationSyntax,
-                    transform: static (context, _) => new GeneratorAttributeContextInput(context, x => GetOutputFilename(x, $"[{TrackAttributeNameShort}]"))
-                )
+            tracked
+                .Where(static x => x.Context.TargetNode is InterfaceDeclarationSyntax)
                 .Combine(trackAttributeCache)
                 .SelectEx(TransformTrackForCache)
                 .SelectEx((x, ct) =>
@@ -295,7 +285,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
         );
     }
 
-    static string? GetOutputFilename(GeneratorAttributeSyntaxContext context, string label)
+    static string? GetOutputFilename(AttributeSyntaxContext context, string label)
     {
         if (context.TargetNode is not TypeDeclarationSyntax
             {
@@ -370,7 +360,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
     }
 
     static GeneratorInput TransformSyntaxContext(
-        GeneratorAttributeSyntaxContext context,
+        AttributeSyntaxContext context,
         Dictionary<INamedTypeSymbol, TrackAttributeSettings>? attributeSettingsByType,
         GeneratorEnvironment environment,
         CancellationToken ct,
@@ -719,7 +709,7 @@ public sealed class TrackSourceGenerator : IIncrementalGenerator
     }
 
     static InterfaceGeneratorInput TransformInterfaceSyntaxContext(
-        GeneratorAttributeSyntaxContext context,
+        AttributeSyntaxContext context,
         Dictionary<INamedTypeSymbol, TrackAttributeSettings>? attributeSettingsByType,
         CancellationToken ct
     )

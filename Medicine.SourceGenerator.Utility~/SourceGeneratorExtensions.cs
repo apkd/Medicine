@@ -8,9 +8,8 @@ using Microsoft.CodeAnalysis.Text;
 // ReSharper disable UnusedMember.Global
 
 /// <summary>
-/// These extensions wrap various <see cref="IncrementalValueProviderExtensions"/>,
-/// <see cref="IncrementalGeneratorInitializationContext"/> and <see cref="SyntaxValueProvider"/>
-/// methods so that we can have more control over the generator lifecycle.
+/// These extensions wrap various <see cref="IncrementalValueProviderExtensions"/> and
+/// <see cref="IncrementalGeneratorInitializationContext"/> methods so that we can have more control over the generator lifecycle.
 /// This lets us catch exceptions and handle errors, name the pipeline steps so that their timings can be measured,
 /// and wrap the code generation process in a simpler API based on <see cref="SourceWriter"/>.
 /// </summary>
@@ -209,36 +208,31 @@ public static class SourceGeneratorExtensions
                 source,
                 action: (context, input) => GenerateSource(context, input, action)
             );
-    }
 
-    extension(SyntaxValueProvider provider)
-    {
         /// <summary>
-        /// Wraps <see cref="SyntaxValueProvider.ForAttributeWithMetadataName{T}(string, Func{SyntaxNode, CancellationToken, bool}, Func{GeneratorAttributeSyntaxContext, CancellationToken, T})"/>
-        /// with exception handling and a step name.
+        /// Finds the declarations with an attribute, like <see cref="SyntaxValueProvider.ForAttributeWithMetadataName{T}"/>,
+        /// and transforms them with exception handling and a step name. See <see cref="SyntaxScan.ForAttribute"/>.
         /// </summary>
         /// <typeparam name="TResult">Output item type.</typeparam>
         /// <param name="fullyQualifiedMetadataName">Attribute metadata name to match.</param>
         /// <param name="predicate">Syntax predicate used to prefilter nodes.</param>
         /// <param name="transform">Transform applied to each matching attribute context.</param>
         /// <returns>A provider that emits transformed outputs.</returns>
-        public IncrementalValuesProvider<TResult> ForAttributeWithMetadataNameEx<TResult>(
+        public IncrementalValuesProvider<TResult> ForAttributeEx<TResult>(
             string fullyQualifiedMetadataName,
             Func<SyntaxNode, CancellationToken, bool> predicate,
-            Func<GeneratorAttributeSyntaxContext, CancellationToken, TResult> transform,
+            Func<AttributeSyntaxContext, CancellationToken, TResult> transform,
             [CallerLineNumber] int line = 0
         ) where TResult : ISourceGeneratorPassData, new()
-            => provider
-                .ForAttributeWithMetadataName<TResult>(
-                    fullyQualifiedMetadataName,
-                    predicate,
-                    transform: (context, ct) =>
+            => init
+                .ForAttribute(fullyQualifiedMetadataName, predicate)
+                .Select((context, ct) =>
                     {
                         try
                         {
                             return transform(context, ct);
                         }
-                        catch (Exception exception)
+                        catch (Exception exception) when (exception is not OperationCanceledException)
                         {
                             return ErrorResult<TResult>(exception, context.TargetNode.GetLocation());
                         }
@@ -273,7 +267,7 @@ public static class SourceGeneratorExtensions
         {
             return selector(input, ct);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return ErrorResult<TResult>(exception, input);
         }
@@ -289,7 +283,7 @@ public static class SourceGeneratorExtensions
         {
             return selector(input, ct);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return ImmutableArray.Create(ErrorResult<TResult>(exception, input));
         }
@@ -332,7 +326,7 @@ public static class SourceGeneratorExtensions
 
                 return;
             }
-            catch (Exception exception)
+            catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 error = $"{exception}";
             }

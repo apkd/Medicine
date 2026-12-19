@@ -121,8 +121,7 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
         var generatorEnvironment = context.GetGeneratorEnvironment();
 
         var inputProvider = context
-            .SyntaxProvider
-            .ForAttributeWithMetadataNameEx(
+            .ForAttributeEx(
                 fullyQualifiedMetadataName: UnmanagedInvokeAttributeMetadataName,
                 predicate: static (node, _) => node is MethodDeclarationSyntax or LocalFunctionStatementSyntax,
                 transform: TransformForCache
@@ -133,8 +132,7 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
         context.RegisterSourceOutputEx(inputProvider, GenerateSource);
 
         var accessClassProvider = context
-            .SyntaxProvider
-            .ForAttributeWithMetadataNameEx(
+            .ForAttributeEx(
                 fullyQualifiedMetadataName: UnmanagedAccessAttributeMetadataName,
                 predicate: static (node, _) => node is ClassDeclarationSyntax,
                 transform: static (context, ct) => TransformAccessClass(context, ct)
@@ -148,7 +146,7 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
         context.RegisterSourceOutputEx(inheritedForwarderProvider, GenerateInheritedForwardersSource);
     }
 
-    static ContextWithCacheGeneratorInput TransformForCache(GeneratorAttributeSyntaxContext context, CancellationToken ct)
+    static ContextWithCacheGeneratorInput TransformForCache(AttributeSyntaxContext context, CancellationToken ct)
         => new()
         {
             Context = context,
@@ -336,7 +334,7 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
         return output;
     }
 
-    static AccessClassInfo TransformAccessClass(GeneratorAttributeSyntaxContext context, CancellationToken ct)
+    static AccessClassInfo TransformAccessClass(AttributeSyntaxContext context, CancellationToken ct)
     {
         if (context is not { TargetNode: ClassDeclarationSyntax typeDecl, TargetSymbol: INamedTypeSymbol typeSymbol })
             return default;
@@ -1311,7 +1309,7 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
         return hash;
     }
 
-    static string? GetOutputFilename(GeneratorAttributeSyntaxContext context)
+    static string? GetOutputFilename(AttributeSyntaxContext context)
     {
         string name;
         string filePath;

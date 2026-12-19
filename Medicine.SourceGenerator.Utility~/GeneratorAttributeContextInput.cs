@@ -1,7 +1,7 @@
 using Microsoft.CodeAnalysis;
 
 /// <summary>
-/// Wraps a <see cref="GeneratorAttributeSyntaxContext"/> with pipeline metadata.
+/// Wraps a <see cref="AttributeSyntaxContext"/> with pipeline metadata.
 /// </summary>
 public record struct GeneratorAttributeContextInput : ISourceGeneratorPassData
 {
@@ -17,7 +17,7 @@ public record struct GeneratorAttributeContextInput : ISourceGeneratorPassData
     /// <summary>
     /// Attribute context being processed by the generator pass.
     /// </summary>
-    public GeneratorAttributeSyntaxContext Context { get; init; }
+    public AttributeSyntaxContext Context { get; init; }
 
     /// <summary>
     /// Creates a pipeline input for the specified attribute context.
@@ -26,7 +26,7 @@ public record struct GeneratorAttributeContextInput : ISourceGeneratorPassData
     /// <param name="outputFilenameFunc">
     /// Computes the generated hint name for <paramref name="context"/>.
     /// </param>
-    public GeneratorAttributeContextInput(GeneratorAttributeSyntaxContext context, Func<GeneratorAttributeSyntaxContext, string?> outputFilenameFunc)
+    public GeneratorAttributeContextInput(AttributeSyntaxContext context, Func<AttributeSyntaxContext, string?> outputFilenameFunc)
     {
         Context = context;
         SourceGeneratorLocation = context.TargetNode.GetLocation();

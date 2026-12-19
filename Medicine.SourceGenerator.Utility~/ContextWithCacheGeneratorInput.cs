@@ -18,7 +18,7 @@ public record struct ContextWithCacheGeneratorInput : ISourceGeneratorPassData
     /// <summary>
     /// Attribute context excluded from equality so cache invalidation is driven by <see cref="Checksum64ForCache"/>.
     /// </summary>
-    public EquatableIgnore<GeneratorAttributeSyntaxContext> Context { get; init; }
+    public EquatableIgnore<AttributeSyntaxContext> Context { get; init; }
 
     /// <summary>
     /// Value compared by the incremental pipeline to decide whether the cached result is still valid.
