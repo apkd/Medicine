@@ -67,6 +67,11 @@ public sealed class InjectCleanupAnalyzer : DiagnosticAnalyzer
             if (syntaxRef.GetSyntax(ct) is not TypeDeclarationSyntax typeDeclaration)
                 continue;
 
+            // text-only guard: the walk below visits every member body, and needs an [Inject] method and a .Cleanup(...) call
+            var text = typeDeclaration.SyntaxTree.GetText(ct);
+            if (!text.Mentions("Inject", typeDeclaration.Span) || !text.Mentions("Cleanup", typeDeclaration.Span))
+                continue;
+
             foreach (var member in EnumerateExecutableMembers(typeDeclaration))
             {
                 if (member is MethodDeclarationSyntax method
