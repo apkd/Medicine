@@ -39,15 +39,13 @@ public sealed class RefactorRefsAnalyzer : DiagnosticAnalyzer
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; }
         = ImmutableArray.Create(MED007, MED008, MED009);
 
-    static readonly ImmutableHashSet<string> TargetMethodNames
-        = ImmutableHashSet.Create(
-            "GetComponent",
-            "GetComponents",
-            "GetComponentInChildren",
-            "GetComponentsInChildren",
-            "GetComponentInParent",
-            "GetComponentsInParent"
-        );
+    static bool IsTargetMethodName(string name)
+        => name is "GetComponent"
+            or "GetComponents"
+            or "GetComponentInChildren"
+            or "GetComponentsInChildren"
+            or "GetComponentInParent"
+            or "GetComponentsInParent";
 
     public override void Initialize(AnalysisContext context)
     {
@@ -59,6 +57,19 @@ public sealed class RefactorRefsAnalyzer : DiagnosticAnalyzer
     static void AnalyzeInvocation(SyntaxNodeAnalysisContext context)
     {
         var invocationExpr = (InvocationExpressionSyntax)context.Node;
+
+        // syntax-only guard: everything below binds symbols, and only calls to the target methods are reported
+        var invokedName = invocationExpr.Expression.WalkDownParentheses() switch
+        {
+            MemberAccessExpressionSyntax x  => x.Name,
+            MemberBindingExpressionSyntax x => x.Name,
+            SimpleNameSyntax x              => x,
+            _                               => null,
+        };
+
+        if (invokedName is null || !IsTargetMethodName(invokedName.Identifier.ValueText))
+            return;
+
         var containingMethod = invocationExpr.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
         var containingLocalFunction = invocationExpr.Ancestors().OfType<LocalFunctionStatementSyntax>().FirstOrDefault();
 
@@ -86,7 +97,7 @@ public sealed class RefactorRefsAnalyzer : DiagnosticAnalyzer
 
         // check if the method is one of the targeted methods
         {
-            if (!TargetMethodNames.Contains(methodSymbol.Name))
+            if (!IsTargetMethodName(methodSymbol.Name))
                 return;
 
             if (!methodSymbol.ContainingType.Is("global::UnityEngine.Component"))
@@ -124,25 +135,17 @@ public sealed class RefactorRefsAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var assignmentsToProperty
-            = (injectionMethod?.Body?.Statements ?? [])
-            .Concat(injectionLocalFunction?.Body?.Statements ?? [])
-            .OfType<ExpressionStatementSyntax>()
-            .Select(x => x.Expression as AssignmentExpressionSyntax)
-            .Where(x => x is { Left: IdentifierNameSyntax })
-            .Select(x => x!.Right)
-            .ToArray();
+        foreach (var statement in (injectionMethod?.Body?.Statements ?? []).Concat(injectionLocalFunction?.Body?.Statements ?? []))
+            if (statement is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Left: IdentifierNameSyntax, Right: var right } }
+                && SyntaxFactory.AreEquivalent(right, invocationExpr))
+            {
+                // has existing initialization expression - already cached, can merge
+                context.ReportDiagnostic(Diagnostic.Create(MED008, invocationExpr.GetLocation(), invocationExpr.ToString()));
+                return;
+            }
 
-        if (assignmentsToProperty.Any(x => SyntaxFactory.AreEquivalent(x, invocationExpr)))
-        {
-            // has existing initialization expression - already cached, can merge
-            context.ReportDiagnostic(Diagnostic.Create(MED008, invocationExpr.GetLocation(), invocationExpr.ToString()));
-        }
-        else
-        {
-            // can create cache property - report fixable diagnostic
-            context.ReportDiagnostic(Diagnostic.Create(MED007, invocationExpr.GetLocation(), invocationExpr.ToString()));
-        }
+        // can create cache property - report fixable diagnostic
+        context.ReportDiagnostic(Diagnostic.Create(MED007, invocationExpr.GetLocation(), invocationExpr.ToString()));
     }
 
     static bool IsInjectAttributeName(NameSyntax name)

@@ -109,10 +109,7 @@ public sealed class NullComparisonQuickFix : CodeFixProvider
     }
 
     static bool IsNullLiteral(ExpressionSyntax expression)
-    {
-        expression = UnwrapParenthesizedExpression(expression);
-        return expression.IsKind(SyntaxKind.NullLiteralExpression);
-    }
+        => expression.WalkDownParentheses().IsKind(SyntaxKind.NullLiteralExpression);
 
     static bool IsNullPattern(PatternSyntax pattern)
         => pattern is ConstantPatternSyntax { Expression: LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression } };
@@ -120,14 +117,6 @@ public sealed class NullComparisonQuickFix : CodeFixProvider
     static bool IsNotNullPattern(PatternSyntax pattern)
         => pattern is UnaryPatternSyntax { Pattern: var inner }
            && IsNullPattern(UnwrapParenthesizedPattern(inner));
-
-    static ExpressionSyntax UnwrapParenthesizedExpression(ExpressionSyntax expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax { Expression: var inner })
-            expression = inner;
-
-        return expression;
-    }
 
     static PatternSyntax UnwrapParenthesizedPattern(PatternSyntax pattern)
     {

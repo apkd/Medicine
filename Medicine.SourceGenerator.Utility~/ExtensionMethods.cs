@@ -467,6 +467,21 @@ public static partial class ExtensionMethods
         }
     }
 
+    extension(ExpressionSyntax self)
+    {
+        /// <summary>
+        /// The expression inside any number of enclosing parentheses.
+        /// </summary>
+        public ExpressionSyntax WalkDownParentheses()
+        {
+            var expression = self;
+            while (expression is ParenthesizedExpressionSyntax { Expression: var inner })
+                expression = inner;
+
+            return expression;
+        }
+    }
+
     extension(SyntaxNode self)
     {
         /// <summary>

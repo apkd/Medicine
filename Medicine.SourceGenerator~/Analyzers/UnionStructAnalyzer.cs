@@ -573,7 +573,7 @@ public sealed class UnionStructAnalyzer : DiagnosticAnalyzer
 
     static bool IsUnionTypeIdValue(ExpressionSyntax valueSyntax, INamedTypeSymbol unionType)
     {
-        var expression = UnwrapParentheses(valueSyntax);
+        var expression = valueSyntax.WalkDownParentheses();
         if (expression is IdentifierNameSyntax { Identifier.ValueText: "TypeID" })
             return true;
 
@@ -590,7 +590,7 @@ public sealed class UnionStructAnalyzer : DiagnosticAnalyzer
     static bool TryGetMemberAccessPath(ExpressionSyntax expression, out string[] path)
     {
         var segments = new List<string>();
-        if (!CollectSegments(UnwrapParentheses(expression), segments))
+        if (!CollectSegments(expression, segments))
         {
             path = [];
             return false;
@@ -601,7 +601,7 @@ public sealed class UnionStructAnalyzer : DiagnosticAnalyzer
 
         static bool CollectSegments(ExpressionSyntax node, List<string> segments)
         {
-            switch (UnwrapParentheses(node))
+            switch (node.WalkDownParentheses())
             {
                 case ThisExpressionSyntax:
                     return true;
@@ -618,14 +618,6 @@ public sealed class UnionStructAnalyzer : DiagnosticAnalyzer
                     return false;
             }
         }
-    }
-
-    static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-            expression = parenthesized.Expression;
-
-        return expression;
     }
 
     static INamedTypeSymbol? GetRootUnionInterface(INamedTypeSymbol unionInterface)

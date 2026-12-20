@@ -18,6 +18,7 @@ DiagnosticTest[] cases =
     Med007Test.Case,
     Med008Test.Case,
     Med009Test.Case,
+    Med009Test.ParenthesizedCase,
     Med010Test.Case,
     Med011Test.Case,
     Med012Test.Case,
