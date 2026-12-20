@@ -98,6 +98,9 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
         // ReSharper disable once UnusedAutoPropertyAccessor.Local
         public ulong DerivedTextCheckSumForCache { get; init; }
 
+        // ReSharper disable once UnusedAutoPropertyAccessor.Local
+        public ParseOptions? ParseOptions { get; init; }
+
         /// <summary>
         /// Runs <see cref="DeferredInputBuilder"/>. The step after the transform calls this, so the builder runs only for new
         /// or changed items, and then drops its factory. Roslyn keeps the transform's previous item when a new one equals it,
@@ -144,6 +147,9 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
 
         // ReSharper disable once UnusedAutoPropertyAccessor.Local
         public ulong BaseTextCheckSumForCache { get; init; }
+
+        // ReSharper disable once UnusedAutoPropertyAccessor.Local
+        public ParseOptions? ParseOptions { get; init; }
 
         /// <inheritdoc cref="Derived.WithDeferredInput"/>
         public readonly GeneratorInput WithDeferredInput()
@@ -300,6 +306,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
                 StructSizeEstimator.EstimateTypeSizeInBytes(baseSymbol)
             )),
             BaseTextCheckSumForCache = structDecl.SyntaxTree.GetText(ct).CalculateChecksum64(),
+            ParseOptions = structDecl.SyntaxTree.Options,
         };
 
         static bool ImplementsInterface(INamedTypeSymbol symbol, INamedTypeSymbol interfaceSymbol)
@@ -531,6 +538,7 @@ public sealed class UnionStructSourceGenerator : IIncrementalGenerator
             Facts = BuildDerivedFacts(symbol),
             DeferredInputBuilder = new(() => BuildDerivedDeferredInput(symbol)),
             DerivedTextCheckSumForCache = fileChecksum,
+            ParseOptions = structDecl.SyntaxTree.Options,
         };
     }
 

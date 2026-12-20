@@ -106,6 +106,7 @@ DiagnosticTest[] cases =
     UnmanagedInvokeSourceGeneratorTest.InterfaceCase,
     UnmanagedInvokeSourceGeneratorTest.InvalidSignatureCase,
     UnmanagedInvokeSourceGeneratorTest.HelperCollisionCase,
+    UnmanagedInvokeIncrementalTest.Case,
     ParseOptionsIncrementalTest.Case,
     SameFileIncrementalTest.Case,
     WrapValueEnumerableSourceGeneratorTest.Case,

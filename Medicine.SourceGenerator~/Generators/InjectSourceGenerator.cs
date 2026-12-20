@@ -70,6 +70,9 @@ public sealed class InjectSourceGenerator : IIncrementalGenerator
 
         // ReSharper disable once NotAccessedField.Local
         public ulong CheckSumForCache;
+
+        // ReSharper disable once NotAccessedField.Local
+        public ParseOptions? ParseOptions;
     }
 
     record struct InitExpressionInfo
@@ -165,7 +168,8 @@ public sealed class InjectSourceGenerator : IIncrementalGenerator
             InjectMethodOrLocalFunctionName = localFunctionName ?? injectMethodName,
             SourceGeneratorOutputFilename = outputFilename,
             ContainingTypeDeclaration = Utility.DeconstructTypeDeclaration(classDecl),
-            CheckSumForCache = (targetNode.Parent ?? targetNode).GetNodeChecksum(ct),
+            CheckSumForCache = targetNode.SyntaxTree.GetText(ct).CalculateChecksum64(),
+            ParseOptions = targetNode.SyntaxTree.Options,
         };
 
         if (targetNode.SyntaxTree.GetRoot(ct) is CompilationUnitSyntax compilationUnit)

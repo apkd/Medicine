@@ -12,7 +12,7 @@ static class ParseOptionsIncrementalTest
             "TrackSourceGenerator",
             """
             [Medicine.Track(
-            #if UNITY_EDITOR
+            #if FEATURE
                 manual: true
             #endif
             )]
@@ -25,7 +25,7 @@ static class ParseOptionsIncrementalTest
             """
             public struct Data
             {
-            #if UNITY_EDITOR
+            #if FEATURE
                 public string value;
             #else
                 public int value;
@@ -43,7 +43,7 @@ static class ParseOptionsIncrementalTest
         Check(
             "WrapValueEnumerableSourceGenerator",
             """
-            #if UNITY_EDITOR
+            #if FEATURE
             using Number = System.Int64;
             #else
             using Number = System.Int32;
@@ -67,23 +67,73 @@ static class ParseOptionsIncrementalTest
             }
             """
         );
+
+        Check(
+            "UnionStructSourceGenerator",
+            """
+            [Medicine.UnionHeader]
+            public partial struct Header
+            {
+                public interface IDerived
+                {
+            #if FEATURE
+                    long Value();
+            #else
+                    int Value();
+            #endif
+                }
+
+                public TypeIDs TypeID;
+            }
+
+            [Medicine.Union]
+            public partial struct Derived : Header.IDerived
+            {
+                public Header Header;
+
+            #if FEATURE
+                public long Value() => 0;
+            #else
+                public int Value() => 0;
+            #endif
+            }
+            """
+        );
+
+        Check(
+            "InjectSourceGenerator",
+            """
+            public sealed partial class Injected : UnityEngine.MonoBehaviour
+            {
+                [Medicine.Inject]
+                void Awake()
+                {
+            #if FEATURE
+                    Width = 1L;
+            #else
+                    Width = 1;
+            #endif
+                }
+            }
+            """
+        );
     }
 
     static void Check(string generator, string source)
     {
         var compilation = RoslynHarness.CreateCompilation(Stubs.Core, source);
         var options = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
-        var editorOptions = options.WithPreprocessorSymbols(options.PreprocessorSymbolNames.Append("UNITY_EDITOR"));
-        var editor = compilation
+        var featureOptions = options.WithPreprocessorSymbols(options.PreprocessorSymbolNames.Append("FEATURE"));
+        var featureCompilation = compilation
             .RemoveAllSyntaxTrees()
-            .AddSyntaxTrees(compilation.SyntaxTrees.Select(x => CSharpSyntaxTree.ParseText(x.GetText(), editorOptions, x.FilePath)));
+            .AddSyntaxTrees(compilation.SyntaxTrees.Select(x => CSharpSyntaxTree.ParseText(x.GetText(), featureOptions, x.FilePath)));
 
         var driver = CreateDriver(options).RunGenerators(compilation);
         var original = RoslynHarness.Describe(driver);
-        var reused = RoslynHarness.Describe(driver.WithUpdatedParseOptions(editorOptions).RunGenerators(editor));
-        var fresh = RoslynHarness.Describe(CreateDriver(editorOptions).RunGenerators(editor));
+        var reused = RoslynHarness.Describe(driver.WithUpdatedParseOptions(featureOptions).RunGenerators(featureCompilation));
+        var fresh = RoslynHarness.Describe(CreateDriver(featureOptions).RunGenerators(featureCompilation));
         if (original == fresh || reused != fresh)
-            throw new InvalidOperationException($"{generator} returned stale output after defining UNITY_EDITOR:{Environment.NewLine}{reused}");
+            throw new InvalidOperationException($"{generator} returned stale output after defining FEATURE:{Environment.NewLine}{reused}");
 
         GeneratorDriver CreateDriver(CSharpParseOptions parseOptions)
             => CSharpGeneratorDriver.Create(generators: [SourceGeneratorFactory.Create(generator).AsSourceGenerator()], parseOptions: parseOptions);

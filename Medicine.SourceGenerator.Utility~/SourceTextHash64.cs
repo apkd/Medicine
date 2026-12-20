@@ -1,4 +1,4 @@
-using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis.Text;
 
@@ -7,92 +7,47 @@ using Microsoft.CodeAnalysis.Text;
 /// </summary>
 public static class SourceTextHash64
 {
-    static readonly Vector<ulong> mix = new(0x9E3779B185EBCA87UL);
+    const ulong Prime1 = 0x9E3779B185EBCA87UL;
+    const ulong Prime2 = 0xC2B2AE3D27D4EB4FUL;
 
     [ThreadStatic] static char[]? charsBuffer;
 
-    static char[] RentBuffer(int minimumLength = 8192)
-    {
-        var buffer = charsBuffer;
-        if (buffer is not null && buffer.Length >= minimumLength)
-            return buffer;
-
-        return charsBuffer = new char[minimumLength];
-    }
-
     /// <summary>
-    /// Calculates a 64-bit checksum for the text contents.
+    /// Calculates a 64-bit checksum for the text contents with xxHash64 rounds, which also tell apart texts whose
+    /// characters differ only in order.
     /// </summary>
     /// <param name="text">Source text to hash.</param>
     /// <returns>A stable checksum for <paramref name="text"/>.</returns>
     public static ulong CalculateChecksum64(this SourceText text)
+        => text.CalculateChecksum64(new(0, text.Length));
+
+    /// <summary>Calculates the checksum of a text that holds only the characters in <paramref name="span"/>.</summary>
+    public static ulong CalculateChecksum64(this SourceText text, TextSpan span)
     {
-        int length = text.Length;
-        if (length is 0)
-            return 0;
-
-        var buffer = RentBuffer(262144);
-
-        ulong a = 0x243F6A8885A308D3UL ^ (ulong)length;
-        ulong b = 0x13198A2E03707344UL ^ ((ulong)length << 01);
-        ulong c = 0xA4093822299F31D0UL ^ ((ulong)length << 32);
-        ulong d = 0x082EFA98EC4E6C89UL ^ ((ulong)length << 07);
-
-        int width = Vector<ulong>.Count;
-        var vaAcc = new Vector<ulong>(a);
-        var vbAcc = new Vector<ulong>(b);
-
-        int offset = 0;
-
-        while (offset < length)
+        var buffer = charsBuffer ??= new char[8192];
+        ulong a = Prime1, b = Prime2, c = 0, d = (ulong)span.Length;
+        for (int offset = span.Start; offset < span.End; offset += buffer.Length)
         {
-            int chunkLength = length - offset;
-            if (chunkLength > buffer.Length)
-                chunkLength = buffer.Length;
-
-            text.CopyTo(offset, buffer, 0, chunkLength);
-
-            int alignedChars = chunkLength & ~3;
-            var words = MemoryMarshal.Cast<char, ulong>(buffer.AsSpan(0, alignedChars));
-            int vectorLength = words.Length / width;
-            var vectors = MemoryMarshal.Cast<ulong, Vector<ulong>>(words[..(vectorLength * width)]);
-
-            for (int vi = 0; vi < vectors.Length; vi++)
+            var chunk = buffer.AsSpan(0, Math.Min(buffer.Length, span.End - offset));
+            text.CopyTo(offset, buffer, 0, chunk.Length);
+            foreach (var stripe in MemoryMarshal.Cast<char, Stripe>(chunk))
             {
-                var v = vectors[vi];
-                vaAcc += v;
-                vbAcc += v + mix;
+                a = Round(a, stripe.A);
+                b = Round(b, stripe.B);
+                c = Round(c, stripe.C);
+                d = Round(d, stripe.D);
             }
 
-            int i = vectorLength * width;
-            for (; i < words.Length; i++)
-            {
-                ulong x = words[i];
-                a += x;
-                b += x;
-            }
-
-            for (int charIndex = alignedChars; charIndex < chunkLength; charIndex++)
-                c += buffer[charIndex];
-
-            a ^= RotateLeft((ulong)chunkLength, 13);
-            b += (ulong)chunkLength * 0x9E3779B185EBCA87UL;
-            d ^= (ulong)chunkLength;
-
-            offset += chunkLength;
+            foreach (char character in chunk.Slice(chunk.Length & ~15))
+                a = Round(a, character);
         }
 
-        for (int lane = 0; lane < width; lane++)
-        {
-            a += vaAcc[lane];
-            b += vbAcc[lane];
-        }
-
-        c ^= RotateLeft(a, 19);
-        d += RotateLeft(b, 29);
-
-        return Finalize64(a ^ RotateLeft(b, 17) ^ RotateLeft(c, 31) ^ RotateLeft(d, 47));
+        return Finalize64(RotateLeft(a, 1) + RotateLeft(b, 7) + RotateLeft(c, 12) + RotateLeft(d, 18));
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] // the JIT leaves the call in the loop over the last characters otherwise
+    static ulong Round(ulong accumulator, ulong value)
+        => RotateLeft(accumulator + value * Prime2, 31) * Prime1;
 
     static ulong RotateLeft(ulong value, int offset)
         => value << offset | value >> (64 - offset);
@@ -109,4 +64,7 @@ public static class SourceTextHash64
             return hash;
         }
     }
+
+    /// <summary>Sixteen characters, hashed in four independent lanes.</summary>
+    readonly record struct Stripe(ulong A, ulong B, ulong C, ulong D);
 }

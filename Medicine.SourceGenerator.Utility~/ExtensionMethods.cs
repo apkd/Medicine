@@ -141,45 +141,38 @@ public static partial class ExtensionMethods
     extension(ISymbol? self)
     {
         /// <summary>
-        /// Computes a checksum over the declaration headers in the type hierarchy.
+        /// Computes a checksum over the declaration headers of the type, its containing types, base types and interfaces.
         /// </summary>
+        /// <remarks>
+        /// It hashes the header text, not the symbols that the text refers to. An edit elsewhere can change what a header
+        /// refers to, for example through a using alias for a type in a base list. Such an edit doesn't change the checksum,
+        /// and a cache keyed on it keeps its previous output until a header changes.
+        /// </remarks>
         /// <returns>A combined checksum, or <c>0</c> when the symbol is not a type.</returns>
         public ulong GetDeclarationHierarchyChecksum(CancellationToken ct)
         {
             if (self is not ITypeSymbol typeSymbol)
                 return 0;
 
-            ulong combinedHash = 0;
-            foreach (var syntaxReference in self.DeclaringSyntaxReferences)
-                if (syntaxReference.GetSyntax(ct) is TypeDeclarationSyntax decl)
-                    XorHash(ref combinedHash, decl.GetDeclarationChecksum(ct));
+            ulong checksum = 0;
+            for (var type = typeSymbol; type is not null; type = type.ContainingType)
+                AddDeclarations(type);
 
-            switch (typeSymbol.TypeKind)
+            for (var type = typeSymbol.BaseType; type is not null; type = type.BaseType)
+                AddDeclarations(type);
+
+            foreach (var type in typeSymbol.AllInterfaces)
+                AddDeclarations(type);
+
+            return checksum;
+
+            // a sum, unlike xor, doesn't cancel out partial declarations with the same header
+            void AddDeclarations(ITypeSymbol type)
             {
-                case TypeKind.Class:
-                {
-                    for (var baseType = typeSymbol.BaseType; baseType is not null; baseType = baseType.BaseType)
-                        foreach (var syntaxReference in baseType.DeclaringSyntaxReferences)
-                            if (syntaxReference.GetSyntax(ct) is TypeDeclarationSyntax decl)
-                                XorHash(ref combinedHash, decl.GetDeclarationChecksum(ct));
-
-                    goto default;
-                }
-                default:
-                {
-                    foreach (var inheritedInterface in typeSymbol.AllInterfaces)
-                    foreach (var syntaxReference in inheritedInterface.DeclaringSyntaxReferences)
-                        if (syntaxReference.GetSyntax(ct) is TypeDeclarationSyntax decl)
-                            XorHash(ref combinedHash, decl.GetDeclarationChecksum(ct));
-
-                    break;
-                }
+                foreach (var syntaxReference in type.DeclaringSyntaxReferences)
+                    if (syntaxReference.GetSyntax(ct) is BaseTypeDeclarationSyntax declaration)
+                        checksum += declaration.GetDeclarationChecksum(ct);
             }
-
-            return combinedHash;
-
-            static void XorHash(ref ulong accumulator, ulong hash)
-                => accumulator ^= hash;
         }
 
         /// <summary>
@@ -378,8 +371,7 @@ public static partial class ExtensionMethods
             return self
                 .SyntaxTree
                 .GetText(ct)
-                .GetSubText(span)
-                .CalculateChecksum64();
+                .CalculateChecksum64(span);
         }
     }
 
@@ -404,46 +396,16 @@ public static partial class ExtensionMethods
         }
     }
 
-    extension(BaseTypeDeclarationSyntax? self)
+    extension(BaseTypeDeclarationSyntax self)
     {
         /// <summary>
-        /// Computes a checksum over the declaration header for a type declaration.
+        /// Computes a checksum over the header of a type declaration: everything from its attributes to its opening brace.
         /// </summary>
-        /// <returns>A checksum, or <c>0</c> when there is no relevant declaration text.</returns>
         public ulong GetDeclarationChecksum(CancellationToken ct)
-        {
-            if (self is null)
-                return 0;
-
-            int start = int.MaxValue;
-            int end = int.MinValue;
-
-            if (self.AttributeLists.Count > 0)
-            {
-                start = self.AttributeLists[0].FullSpan.Start;
-                end = self.AttributeLists[^1].FullSpan.End;
-            }
-
-            if (self.BaseList is { } baseList)
-            {
-                if (baseList.FullSpan.Start < start)
-                    start = baseList.FullSpan.Start;
-
-                if (baseList.FullSpan.End > end)
-                    end = baseList.FullSpan.End;
-            }
-
-            if (start > end)
-                return 0;
-
-            var span = TextSpan.FromBounds(start, end);
-
-            return self
+            => self
                 .SyntaxTree
                 .GetText(ct)
-                .GetSubText(span)
-                .CalculateChecksum64();
-        }
+                .CalculateChecksum64(TextSpan.FromBounds(self.SpanStart, self.OpenBraceToken.IsKind(SyntaxKind.None) ? self.Span.End : self.OpenBraceToken.SpanStart));
     }
 
     extension(LocalFunctionStatementSyntax? self)
@@ -519,8 +481,7 @@ public static partial class ExtensionMethods
             => self
                 .SyntaxTree
                 .GetText(ct)
-                .GetSubText(self.FullSpan)
-                .CalculateChecksum64();
+                .CalculateChecksum64(self.FullSpan);
 
         /// <summary>
         /// Rewrites <c>this</c> accesses to a replacement identifier and fully qualifies other referenced names.

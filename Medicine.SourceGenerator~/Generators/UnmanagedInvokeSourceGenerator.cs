@@ -153,7 +153,7 @@ public sealed class UnmanagedInvokeSourceGenerator : IIncrementalGenerator
             SourceGeneratorOutputFilename = GetOutputFilename(context),
             SourceGeneratorLocation = context.TargetNode.GetLocation(),
             Checksum64ForCache = (context.TargetNode.Parent ?? context.TargetNode).GetNodeChecksum(ct)
-                                 ^ context.TargetSymbol.GetDeclarationHierarchyChecksum(ct),
+                                 ^ context.TargetSymbol.ContainingType.GetDeclarationHierarchyChecksum(ct),
             ParseOptions = context.TargetNode.SyntaxTree.Options,
             Output = new(() => Transform(context, ct)),
         };

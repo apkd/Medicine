@@ -27,6 +27,15 @@ static class SameFileIncrementalTest
             }
             """;
         Check("UnionStructSourceGenerator", union, union.Replace("Int32", "Int64"));
+
+        const string inject = """
+            public sealed partial class Injected : UnityEngine.MonoBehaviour
+            {
+                [Medicine.Inject]
+                void Awake() => Width = Missing();
+            }
+            """;
+        Check("InjectSourceGenerator", inject, "class Moved { }\n" + inject);
     }
 
     static void Check(string generator, string source, string edited)
